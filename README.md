@@ -1,6 +1,6 @@
 # openkal-windows
 
-An implementation of [openkal](https://github.com/mcpplibs/openkal) for Windows.
+An implementation of [openkal](https://github.com/openkal-org/openkal) for Windows.
 
 ```toml
 [dependencies]
@@ -525,7 +525,7 @@ interface this implementation declines: a set demanding `space` would fail to
 link naming `kal_space_start` rather than report an observation.
 
 ```bash
-git clone https://github.com/mcpplibs/openkal .spec
+git clone https://github.com/openkal-org/openkal .spec
 bash .spec/tools/run-conformance.sh openkal-windows . \
   full,exec,random,terminal,net,datagram,timeout --target x86_64-windows-gnu
 ```

@@ -15,7 +15,7 @@ license     = "Apache-2.0"
 # of them by name.
 provides    = ["mcpp:kernel-abi=openkal"]
 authors     = ["mcpplibs"]
-repo        = "https://github.com/mcpplibs/openkal-windows"
+repo        = "https://github.com/openkal-org/openkal-windows"
 
 # WHICH INTERFACES THIS IMPLEMENTATION PROVIDES, DERIVED FROM THE ARTEFACT AND
 # NOT WRITTEN BY HAND.
@@ -69,7 +69,7 @@ provides-interfaces = [
 [dependencies]
 # Every patch release of the specification's minor version 0.27, the converged
 # surface this package exports (clause 8).
-openkal = { git = "https://github.com/mcpplibs/openkal.git", branch = "eco/converge" }   # "^0.27.0" once released
+openkal = { git = "https://github.com/openkal-org/openkal.git", branch = "eco/converge" }   # "^0.27.0" once released
 
 # The package contributes definitions and no modules. The interface it
 # implements is declared by the specification package, which this package
