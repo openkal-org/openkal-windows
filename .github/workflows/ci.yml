@@ -27,7 +27,7 @@ on:
 env:
   MCPP_SOURCE_REF: ${{ github.event.inputs.mcpp_ref || vars.MCPP_SOURCE_REF }}
   MCPP_VERSION: 2026.12.13.1
-  XLINGS_VERSION: v2026.10.26.1
+  XLINGS_VERSION: v2026.12.5.3
   # The mtest engine the runs are reported with: the conformance suite's cases
   # (tools/run-conformance.sh with MTEST set) and `mcpp test`'s store (target/mtest).
   MTEST_VERSION: 0.5.2
