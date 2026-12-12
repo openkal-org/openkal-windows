@@ -19,7 +19,8 @@ claim into an observation.
 ## What 0.24.0 changes (openkal 0.27)
 
 openkal 0.27 converges the surface (its `docs/model.md` is the model, `docs/migration/0.27.md` the
-names), and this implementation follows it; nothing behaves differently.
+names), and this implementation follows it: what it provided behaves as before under the new names, and what is
+new is stated here.
 
 - **One release and one stream view** (`src/handle.cpp`): `kal_close` and `kal_stream_of` dispatch on
   the handle's kind, and a connection or listener on its shape. An owned stream (`KAL_KIND_STREAM_OWNED`) is a
