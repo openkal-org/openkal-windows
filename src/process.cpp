@@ -1322,13 +1322,40 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
 int kal_process_pipe(kal_stream* mine, kal_stream* theirs) {
     if (mine == nullptr || theirs == nullptr) return kal_err_invalid;
 
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof sa;
-    sa.bInheritHandle = FALSE;
+    // BOTH ENDS ARE OVERLAPPED (0.24.1, openkal.event): a named pipe of one instance, its server
+    // end reading and its client end writing, so that either end's transfer may be completed by a
+    // queue's port. `CreatePipe' opens both ends synchronously, and a synchronous handle's
+    // transfer is completed by nothing but the call that waits for it. A transfer this program
+    // makes upon either end carries an OVERLAPPED of its own (src/stream.cpp); a started program
+    // given an end transfers upon it as upon any handle, the system waiting for each transfer of
+    // its own.
+    static long counter = 0;
+    const unsigned long n = static_cast<unsigned long>(okw::atomic::increment(&counter));
+    wchar_t name[64];
+    const wchar_t prefix[] = L"\\\\.\\pipe\\openkal-pipe-";
+    int at = 0;
+    for (const wchar_t* c = prefix; *c; ++c) name[at++] = *c;
+    auto put = [&](unsigned long v) {
+        wchar_t digits[16];
+        int k = 0;
+        do { digits[k++] = static_cast<wchar_t>(L'0' + v % 10); v /= 10; } while (v);
+        while (k) name[at++] = digits[--k];
+    };
+    put(GetCurrentProcessId());
+    name[at++] = L'-';
+    put(n);
+    name[at] = 0;
 
-    HANDLE reading = nullptr, writing = nullptr;
-    if (!CreatePipe(&reading, &writing, &sa, 0))
-        return okw::translate_win32(GetLastError());
+    HANDLE reading = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND_ | FILE_FLAG_OVERLAPPED_ | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                      PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, nullptr);
+    if (reading == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
+    HANDLE writing = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_OVERLAPPED_, nullptr);
+    if (writing == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        CloseHandle(reading);
+        return okw::translate_win32(e);
+    }
 
     // Bare handles rather than packed ones, because openkal.stream's transfer
     // operations take what this environment takes. okw_fs_stream reports a
@@ -1626,6 +1653,21 @@ int kal_process_job_retire(kal_job job, const char* reference, kal_uintptr lengt
     if (final_description != kal_ok || info.ended || info.id != continuation->id
         || (info.present & KAL_PINFO_STARTED) == 0 || info.started_ns != continuation->started_ns) return kal_ok;
     *state = usage.ActiveProcesses == 1 ? KAL_JOB_EMPTY : usage.ActiveProcesses > 1 ? KAL_JOB_OCCUPIED : KAL_JOB_UNKNOWN;
+    return kal_ok;
+}
+}
+
+// THE HANDLE A STARTED PROGRAM'S END IS WAITED UPON WITH (openkal.event, 0.24.1): its process
+// handle, which the system signals when it ends. Only a program this one started is waited for
+// (kal_process_wait): this program itself is kal_err_invalid, a program found by its identifier
+// kal_err_not_supported.
+namespace okw {
+int process_waitable(kal_process p, void** out) {
+    if (kind_of(p) == kind_self) return kal_err_invalid;
+    if (kind_of(p) == kind_opened) return kal_err_not_supported;
+    void* h = process_of(p);
+    if (!h) return kal_err_invalid;
+    *out = h;
     return kal_ok;
 }
 }

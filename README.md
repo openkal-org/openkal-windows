@@ -4,10 +4,10 @@ An implementation of [openkal](https://github.com/openkal-org/openkal) for Windo
 
 ```toml
 [dependencies]
-openkal = "0.27.0"
+openkal = "0.27.1"
 
 [target.'cfg(windows)'.dependencies]
-openkal-windows = "0.24.0"
+openkal-windows = "0.24.1"
 ```
 
 Its purpose is as much to test the specification as to be used. openkal was
@@ -15,6 +15,23 @@ drawn against systems that share an ancestry; a third implementation on a system
 that shares none of it is what turns "this interface is not Unix's shape" from a
 claim into an observation.
 
+
+## What 0.24.1 adds (openkal 0.27.1)
+
+- **`openkal.event`** (`src/event.cpp`): a queue is an I/O completion port, and the system completes
+  each operation itself. A read, a write and a stream-shaped receive are overlapped transfers into the
+  caller's buffer, an accept is `AcceptEx`, and a program's end is a wait associated with the port
+  (`NtAssociateWaitCompletionPacket`, Windows 8; where it is absent the end is not stated). A handle
+  is associated with the queue's port at each submission (`FileReplaceCompletionInformation`, Windows
+  8.1; once and for good where it cannot be replaced). A file's transfer is performed at submission.
+  A console, a pipe another program opened synchronously and a message-shaped connection (a
+  synchronous message pipe) are refused with `kal_err_not_supported`, so `KAL_EVENT_PROP_TERMINAL` and
+  `KAL_EVENT_PROP_MESSAGE` are not stated. A cancelled transfer is still waited for, since the system
+  writes into its buffer until its packet arrives, and completes with `kal_err_closed`.
+- **The pipe is overlapped** (`kal_process_pipe`): a named pipe of one instance, its reading end the
+  server's and its writing end the client's, so a queue can complete either end's transfers. This
+  program's own transfers upon a pipe carry an `OVERLAPPED` of their own, as a socket's did; a started
+  program given an end transfers upon it as upon any handle.
 
 ## What 0.24.0 changes (openkal 0.27)
 

@@ -14,6 +14,11 @@ void* handle_of(kal_stream s) { return reinterpret_cast<void*>(s.h); }
 
 bool valid(void* h) { return h != nullptr && h != INVALID_HANDLE_VALUE; }
 
+// A PIPE TRANSFERS AS A SOCKET DOES (0.24.1): the ends kal_process_pipe makes are overlapped, and a
+// pipe given to this program may be either; a transfer with an OVERLAPPED of its own is waited for
+// upon either kind, since a pipe has no position for the structure's offset to name.
+bool own_transfer(void* h, bool socket) { return socket || GetFileType(h) == FILE_TYPE_PIPE; }
+
 // One transfer upon an overlapped handle: an event of its own, issued and
 // waited for synchronously, so that this call's completion does not depend on
 // or contend with another transfer in the other direction upon the same
@@ -28,7 +33,10 @@ bool overlapped_once(void* h, void* buf, DWORD want, bool write,
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (ev == nullptr) { *err = GetLastError(); return false; }
     OVERLAPPED ov{};
-    ov.hEvent = ev;
+    // THE EVENT'S LOWEST BIT IS SET (0.24.1): a handle a queue's port completes transfers upon
+    // (src/event.cpp) would otherwise be sent this transfer's completion too, which no operation
+    // of the queue's is waiting for. The system ignores the bit where it reads the event.
+    ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
     const BOOL immediate = write ? WriteFile(h, buf, want, moved, &ov)
                                  : ReadFile(h, buf, want, moved, &ov);
     bool ok = immediate != 0;
@@ -138,6 +146,7 @@ kal_intptr kal_stream_write(kal_stream s, const void* buf, kal_uintptr len) {
     if (len > 0 && !okw::is_socket_handle(h) && console_output(h))
         return write_console(h, static_cast<const unsigned char*>(buf), len);
     const bool socket = okw::is_socket_handle(h);
+    const bool own = own_transfer(h, socket);
     const auto* p = static_cast<const unsigned char*>(buf);
     kal_uintptr done = 0;
     while (done < len) {
@@ -149,12 +158,12 @@ kal_intptr kal_stream_write(kal_stream s, const void* buf, kal_uintptr len) {
         const DWORD chunk = want > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(want);
         DWORD written = 0;
         DWORD err = 0;
-        const bool ok = socket
+        const bool ok = own
             ? overlapped_once(h, const_cast<unsigned char*>(p + done), chunk,
                               true, &written, &err)
             : WriteFile(h, p + done, chunk, &written, nullptr) != 0;
         if (!ok) {
-            if (!socket) err = GetLastError();
+            if (!own) err = GetLastError();
             if (done != 0) return static_cast<kal_intptr>(done);
             return -okw::translate_win32(err);
         }
@@ -172,11 +181,12 @@ kal_intptr kal_stream_read(kal_stream s, void* buf, kal_uintptr len) {
     const DWORD want = len > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(len);
     DWORD got = 0;
     DWORD err = 0;
-    const bool ok = socket
+    const bool own = own_transfer(h, socket);
+    const bool ok = own
         ? overlapped_once(h, buf, want, false, &got, &err)
         : ReadFile(h, buf, want, &got, nullptr) != 0;
     if (!ok) {
-        if (!socket) err = GetLastError();
+        if (!own) err = GetLastError();
         // The end of a pipe whose other side has gone is the end of input, and
         // this environment reports it as a failure. A caller that could not
         // tell the two apart would treat every completed transfer as broken.

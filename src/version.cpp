@@ -3,6 +3,8 @@
 
 // What this implementation says about itself before it is used. Both answers are
 // constants; openkal/version.h states why they belong to no interface.
+namespace okw { kal_uintptr event_props(); }   // event.cpp (openkal 0.27.1)
+
 extern "C" {
 
 kal_u64 kal_version(void) { return KAL_VERSION; }
@@ -22,7 +24,10 @@ kal_u64 kal_interfaces(void) {
          // (0.23): samples and a fault's report (observe.cpp).
          | KAL_IFACE_PROF     | KAL_IFACE_DEBUG
          // 0.23.3 (openkal 0.26.2): Credential Manager (secret.cpp).
-         | KAL_IFACE_SECRET;
+         | KAL_IFACE_SECRET
+         // openkal.event (0.24.1, openkal 0.27.1): many sources in one wait,
+         // over a completion port (event.cpp).
+         | KAL_IFACE_EVENT;
 }
 
 // Each interface's properties, from the unit that implements it (openkal 0.27).
@@ -36,6 +41,7 @@ kal_uintptr kal_props(kal_u64 iface) {
     if (iface == KAL_IFACE_PROF)     return okw_prof_props();
     if (iface == KAL_IFACE_DEBUG)    return okw_debug_props();
     if (iface == KAL_IFACE_DATAGRAM) return okw_datagram_props();
+    if (iface == KAL_IFACE_EVENT)    return okw::event_props();
     // A connection reaches an address. No program of this system carries handles beside a stream's bytes,
     // so KAL_CONN_PROP_STREAM_HANDLES is withheld and that shape is refused (clause 7.22).
     if (iface == KAL_IFACE_CONN)     return okw_net_props() | KAL_CONN_PROP_ADDRESS;

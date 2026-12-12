@@ -3,12 +3,32 @@
 // too: a message shape is a pipe, a stream a socket (internal.h).
 #include "win.h"
 #include "internal.h"
+#include "endpoint.h"
+#include <openkal/event.h>
+
+namespace okw {
+// openkal.event (0.24.1): a source released cancels what is submitted upon it, in every queue.
+void event_forget(void* h, kal_uintptr process_word);
+void event_close(kal_event q);
+}
 
 extern "C" {
 
 void kal_close(kal_handle h) {
     const kal_uintptr word = okw::conn_word(h.h);
+    // Before the handle goes: an operation a queue holds upon it is cancelled, and its completion
+    // is handed back with kal_err_closed (clause 7.24).
     switch (h.kind) {
+        case KAL_KIND_STREAM_OWNED: okw::event_forget(reinterpret_cast<void*>(h.h), 0); break;
+        case KAL_KIND_FILE:         okw::event_forget(okw::unpack(h.h), 0); break;
+        case KAL_KIND_CONN: case KAL_KIND_LISTENER:
+            if (!okw::message_conn(h.h)) okw::event_forget(reinterpret_cast<void*>(okw::unpack_socket(h.h)), 0);
+            break;
+        case KAL_KIND_PROCESS: okw::event_forget(nullptr, h.h); break;
+        default: break;
+    }
+    switch (h.kind) {
+        case KAL_KIND_EVENT:        okw::event_close(kal_event{ h.h }); return;
         case KAL_KIND_DIR:          okw_fs_close_dir(kal_dir{ h.h }); return;
         case KAL_KIND_FILE:         okw_fs_close_file(kal_file{ h.h }); return;
         case KAL_KIND_CONN:

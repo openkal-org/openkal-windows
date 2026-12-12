@@ -1,0 +1,670 @@
+// openkal.event upon an I/O completion port (openkal 0.27.1, clause 7.24).
+//
+// THE ENVIRONMENT COMPLETES THE OPERATIONS ITSELF. A read, a write and a receive are the system's
+// own overlapped transfers into the caller's buffer, an accept is AcceptEx, and a program's end is
+// a wait the system associates with the port (NtAssociateWaitCompletionPacket, Windows 8): each
+// arrives at the port when it is done, and kal_event_wait takes it there. Nothing of this
+// implementation watches between two waits, and nothing performs a transfer after the fact.
+//
+// WHAT IS SUBMITTED UPON. A pipe kal_process_pipe made (overlapped, src/process.cpp) and a socket
+// (every socket here is overlapped, src/net.cpp) are associated with the queue's port at the
+// submission, replacing any earlier association (FileReplaceCompletionInformation), so a stream
+// moves between queues as its operations do. A file's transfer is performed at submission, which
+// a disk transfer is in every environment. A console, a pipe another program opened synchronously
+// and a message-shaped connection (a synchronous message pipe, src/channel.cpp) are refused with
+// kal_err_not_supported, and the program reads them another way (clause 7.24, item 5).
+//
+// AN OPERATION'S RECORD LIVES UNTIL THE PORT HAS HANDED BACK ITS PACKET. The system writes into
+// the OVERLAPPED and the caller's buffer until then, so a cancelled transfer (CancelIoEx, or the
+// handle's release) is still waited for, and completes with kal_err_closed when it was cancelled
+// before it was done. A program's end, whose wait can be cancelled outright, completes at the
+// cancel; a packet that still arrives for it is recognised by its sequence and dropped.
+#include "win.h"
+#include "endpoint.h"
+#include "internal.h"
+#include <openkal/event.h>
+#include <openkal/conn.h>
+#include <openkal/process.h>
+#include <openkal/memory.h>
+#include <openkal/stream.h>
+#include <openkal/time.h>
+
+namespace okw { int process_waitable(kal_process p, void** out); }
+
+namespace {
+
+constexpr unsigned kMagic = 0x6b65766eu;   // "kevn"
+
+// The keys a packet carries: a transfer's (set at the handle's association), a program's end's,
+// and the wake this implementation posts.
+constexpr unsigned long long kKeyTransfer = 1, kKeyEnd = 2, kKeyWake = 3;
+
+// NTSTATUS values the packets carry.
+constexpr long kStatusCancelled = static_cast<long>(0xC0000120u);
+constexpr long kStatusPipeBroken = static_cast<long>(0xC000014Bu);
+constexpr long kStatusEndOfFile = static_cast<long>(0xC0000011u);
+constexpr int  kFileModeInformation = 16;
+constexpr int  kFileReplaceCompletionInformation = 61;
+constexpr unsigned long kSynchronous = 0x10 | 0x20;   // FILE_SYNCHRONOUS_IO_ALERT | _NONALERT
+
+struct completion_information { HANDLE port; void* key; };
+
+// The waits associated with a port (ntdll, Windows 8), reached at run time.
+using pfn_create_wait  = long (OKW_API*)(HANDLE*, DWORD, void*);
+using pfn_associate    = long (OKW_API*)(HANDLE, HANDLE, HANDLE, void*, void*, long, unsigned long long, unsigned char*);
+using pfn_cancel_wait  = long (OKW_API*)(HANDLE, unsigned char);
+struct wait_calls { pfn_create_wait create; pfn_associate associate; pfn_cancel_wait cancel; int ready; };
+wait_calls g_waits{ nullptr, nullptr, nullptr, 0 };
+
+wait_calls* waits() {
+    if (g_waits.ready == 0) {
+        const wchar_t ntdll[] = L"ntdll.dll";
+        g_waits.create = reinterpret_cast<pfn_create_wait>(okw::system_function(ntdll, "NtCreateWaitCompletionPacket"));
+        g_waits.associate = reinterpret_cast<pfn_associate>(okw::system_function(ntdll, "NtAssociateWaitCompletionPacket"));
+        g_waits.cancel = reinterpret_cast<pfn_cancel_wait>(okw::system_function(ntdll, "NtCancelWaitCompletionPacket"));
+        g_waits.ready = (g_waits.create && g_waits.associate && g_waits.cancel) ? 1 : -1;
+    }
+    return g_waits.ready > 0 ? &g_waits : nullptr;
+}
+
+enum class op_kind : unsigned { read, write, recv, accept, exit };
+
+// One submitted operation. The OVERLAPPED is first, so the packet's pointer is the record's.
+struct op {
+    OVERLAPPED    ov;
+    op_kind       kind;
+    kal_u64       tag;
+    HANDLE        h;              // the stream, the socket, the listener; the process for an end
+    kal_uintptr   word;           // the handle as the caller gave it
+    kal_message*  msg;
+    SOCKET        accepted;       // the socket an accept fills
+    HANDLE        wait;           // an end's wait packet
+    unsigned long long seq;       // an end's, as its packet carries it
+    bool          cancelled;      // cancelled or its source released: an aborted result is kal_err_closed
+    bool          detached;       // handed back already; a packet that arrives is dropped
+    unsigned char address[2 * (sizeof(ksockaddr_storage) + 16)];
+};
+
+struct done { kal_u64 tag; kal_intptr result; kal_uintptr word, count; };
+
+struct queue {
+    unsigned     magic;
+    HANDLE       port;
+    SRWLOCK_     lock;
+    long long    waiting;
+    op**         ops;             // every record not yet released
+    kal_uintptr  ops_n, ops_cap;
+    HANDLE*      joined;          // the handles associated with the port, where it cannot be replaced
+    kal_uintptr  joined_n, joined_cap;
+    done*        ready;
+    kal_uintptr  ready_n, ready_cap;
+    unsigned long long seq;
+    queue*       next;
+};
+
+SRWLOCK_  g_lock{};
+queue*    g_queues = nullptr;
+long long g_live = 0;   // how many queues are open: a release with none pays one load
+
+queue* of(kal_event q) {
+    auto* p = reinterpret_cast<queue*>(q.h);
+    return p && p->magic == kMagic ? p : nullptr;
+}
+
+template <class T>
+bool grow(T*& a, kal_uintptr n, kal_uintptr& cap, kal_uintptr want) {
+    if (want <= cap) return true;
+    kal_uintptr m = cap ? cap * 2 : 16;
+    while (m < want) m *= 2;
+    auto* b = static_cast<T*>(kal_alloc(m * sizeof(T), alignof(T)));
+    if (!b) return false;
+    for (kal_uintptr i = 0; i < n; ++i) b[i] = a[i];
+    if (a) kal_free(a, cap * sizeof(T), alignof(T));
+    a = b;
+    cap = m;
+    return true;
+}
+
+void ring(queue* q) { PostQueuedCompletionStatus(q->port, 0, kKeyWake, nullptr); }
+
+// A completion handed back at the next wait; the caller holds the lock.
+bool finish(queue* q, kal_u64 tag, kal_intptr result, kal_uintptr word = 0, kal_uintptr count = 0) {
+    if (!grow(q->ready, q->ready_n, q->ready_cap, q->ready_n + 1)) return false;
+    q->ready[q->ready_n++] = done{ tag, result, word, count };
+    return true;
+}
+
+op* make_op(op_kind kind, kal_u64 tag, HANDLE h, kal_uintptr word) {
+    auto* o = static_cast<op*>(kal_alloc(sizeof(op), alignof(op)));
+    if (!o) return nullptr;
+    o->ov = OVERLAPPED{};
+    o->kind = kind;
+    o->tag = tag;
+    o->h = h;
+    o->word = word;
+    o->msg = nullptr;
+    o->accepted = INVALID_SOCKET;
+    o->wait = nullptr;
+    o->seq = 0;
+    o->cancelled = false;
+    o->detached = false;
+    return o;
+}
+
+void free_op(op* o) {
+    if (o->wait) CloseHandle(o->wait);
+    if (o->accepted != INVALID_SOCKET) { if (auto* n = okw::net_or_null()) n->close(o->accepted); }
+    kal_free(o, sizeof(op), alignof(op));
+}
+
+// The record leaves the queue's list; the caller holds the lock.
+void unlist(queue* q, op* o) {
+    for (kal_uintptr i = 0; i < q->ops_n; ++i)
+        if (q->ops[i] == o) { q->ops[i] = q->ops[--q->ops_n]; return; }
+}
+
+bool listed(queue* q, const op* o) {
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) if (q->ops[i] == o) return true;
+    return false;
+}
+
+bool reads(op_kind k) { return k != op_kind::write; }
+
+// Whether a handle's transfers can be completed by a port: opened overlapped.
+bool asynchronous(HANDLE h) {
+    okw::io_status_block io{};
+    unsigned long mode = 0;
+    if (okw::NtQueryInformationFile(h, &io, &mode, sizeof mode, kFileModeInformation) < 0) return false;
+    return (mode & kSynchronous) == 0;
+}
+
+// THE HANDLE'S PORT IS THE QUEUE'S. Replaced at every submission where the system replaces an
+// association (Windows 8.1); where it does not, a handle is associated once, for good, and the
+// queue remembers which until the handle is released (okw::event_forget). Caller holds the lock.
+long long g_replaces = 0;   // 0 not asked, 1 yes, -1 no
+
+bool associate(queue* q, HANDLE h) {
+    if (okw::atomic::load(&g_replaces) >= 0) {
+        okw::io_status_block io{};
+        completion_information info{ q->port, reinterpret_cast<void*>(kKeyTransfer) };
+        const long r = okw::NtSetInformationFile(h, &io, &info, sizeof info, kFileReplaceCompletionInformation);
+        if (r >= 0) { okw::atomic::store(&g_replaces, 1); return true; }
+        if (r != static_cast<long>(0xC0000003u) /* STATUS_INVALID_INFO_CLASS */
+            && r != static_cast<long>(0xC0000002u) /* STATUS_NOT_IMPLEMENTED */) return false;
+        okw::atomic::store(&g_replaces, -1);
+    }
+    for (kal_uintptr i = 0; i < q->joined_n; ++i) if (q->joined[i] == h) return true;
+    if (!grow(q->joined, q->joined_n, q->joined_cap, q->joined_n + 1)) return false;
+    if (CreateIoCompletionPort(h, q->port, kKeyTransfer, 0) == nullptr) return false;
+    q->joined[q->joined_n++] = h;
+    return true;
+}
+
+// What a transfer's status says, as the operation of the same name answers.
+kal_intptr transferred(const op& o, long status, kal_uintptr bytes) {
+    if (status >= 0) return static_cast<kal_intptr>(bytes);
+    if (status == kStatusCancelled) return -kal_err_closed;   // cancelled, or its source released
+    if (reads(o.kind) && (status == kStatusPipeBroken || status == kStatusEndOfFile)) return 0;
+    return -okw::translate_nt(status);
+}
+
+// A packet for a transfer or an accept; the caller holds the lock and the record is listed.
+void arrived(queue* q, op* o) {
+    const long status = static_cast<long>(o->ov.Internal);
+    const kal_uintptr bytes = static_cast<kal_uintptr>(o->ov.InternalHigh);
+    kal_intptr result = transferred(*o, status, bytes);
+    kal_uintptr word = 0, count = 0;
+    if (o->kind == op_kind::accept && result >= 0) {
+        auto* n = okw::net_or_null();
+        const SOCKET listening = static_cast<SOCKET>(reinterpret_cast<kal_uintptr>(o->h));
+        if (n && n->set_option(o->accepted, 0xffff /* SOL_SOCKET */, 0x700B /* SO_UPDATE_ACCEPT_CONTEXT */,
+                               reinterpret_cast<const char*>(&listening), sizeof listening) == 0) {
+            word = okw::pack_socket(o->accepted);
+            if (word) o->accepted = INVALID_SOCKET;   // the caller's now
+            result = word ? 0 : -kal_err_no_memory;
+        } else {
+            result = -okw::last_socket_error();
+        }
+    }
+    if (o->kind == op_kind::recv && result >= 0) {
+        o->msg->len = static_cast<kal_uintptr>(result);
+        o->msg->count = 0;
+    }
+    if (!o->detached) finish(q, o->tag, result, word, count);
+    unlist(q, o);
+    free_op(o);
+}
+
+// A program's end: the wait the port delivered, or one already signalled at the submission.
+void ended(queue* q, op* o) {
+    int status = 0, terminated = 0;
+    const int e = kal_process_wait(kal_process{ o->word }, &status, &terminated);
+    finish(q, o->tag, e == kal_ok ? 0 : -e, static_cast<kal_uintptr>(status), static_cast<kal_uintptr>(terminated));
+}
+
+// Cancels a listed operation; the caller holds the lock. A transfer's packet is still awaited;
+// an end completes now.
+void cancel(queue* q, op* o) {
+    if (o->detached || o->cancelled) return;
+    o->cancelled = true;
+    if (o->kind == op_kind::exit) {
+        o->detached = true;
+        finish(q, o->tag, -kal_err_closed);
+        // Removed before it was signalled, or its packet taken out of the port: nothing arrives.
+        if (wait_calls* w = waits(); w && w->cancel(o->wait, 1) == 0) { unlist(q, o); free_op(o); }
+        return;
+    }
+    CancelIoEx(o->h, &o->ov);
+}
+
+// A listed record with the same source in the same direction; the caller holds the lock.
+bool busy(queue* q, HANDLE h, op_kind kind) {
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) {
+        const op* p = q->ops[i];
+        if (p->detached || p->h != h) continue;
+        if (kind == op_kind::exit ? p->kind == op_kind::exit : (p->kind != op_kind::exit && reads(p->kind) == reads(kind)))
+            return true;
+    }
+    return false;
+}
+
+// AN OPERATION UPON THE SAME SOURCE IN ANOTHER QUEUE. A handle's packets go to the one port it is
+// associated with, so a stream has transfers outstanding in one queue at a time: moving it to
+// another while one is outstanding would send that one's packet where nothing waits for it. The
+// caller holds g_lock and not the queue's.
+bool elsewhere(queue* q, HANDLE h) {
+    for (queue* other = g_queues; other; other = other->next) {
+        if (other == q) continue;
+        AcquireSRWLockExclusive(&other->lock);
+        bool found = false;
+        for (kal_uintptr i = 0; i < other->ops_n && !found; ++i)
+            found = other->ops[i]->kind != op_kind::exit && other->ops[i]->h == h;
+        ReleaseSRWLockExclusive(&other->lock);
+        if (found) return true;
+    }
+    return false;
+}
+
+// THE TRANSFER, ISSUED. Its packet arrives at the port whether it completed at once or later; a
+// transfer refused at once has no packet and completes here.
+int issue(queue* q, op* o, void* buf, DWORD len) {
+    BOOL ok = FALSE;
+    DWORD moved = 0;
+    if (o->kind == op_kind::write) ok = WriteFile(o->h, buf, len, &moved, &o->ov);
+    else ok = ReadFile(o->h, buf, len, &moved, &o->ov);
+    if (ok || GetLastError() == ERROR_IO_PENDING) return kal_ok;
+    const DWORD e = GetLastError();
+    const kal_intptr result = (reads(o->kind) && (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF))
+                            ? 0 : -okw::translate_win32(e);
+    if (o->kind == op_kind::recv && result >= 0) { o->msg->len = 0; o->msg->count = 0; }
+    finish(q, o->tag, result);
+    unlist(q, o);
+    free_op(o);
+    return kal_ok;
+}
+
+// What kind of source a stream is, for a submission: 1 a port completes it, 0 a file performed
+// now, or the refusal.
+int classify(HANDLE h, int& how) {
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) return kal_err_invalid;
+    const DWORD type = GetFileType(h);
+    if (type == FILE_TYPE_DISK) { how = 0; return kal_ok; }
+    if (type == FILE_TYPE_PIPE && asynchronous(h)) { how = 1; return kal_ok; }
+    return kal_err_not_supported;   // a console, a synchronous pipe, a device
+}
+
+// A record listed in the queue, or the refusal; the caller then issues it.
+int enlist(queue* q, op* o) {
+    if (!grow(q->ops, q->ops_n, q->ops_cap, q->ops_n + 1)) return kal_err_no_memory;
+    q->ops[q->ops_n++] = o;
+    return kal_ok;
+}
+
+int submit_transfer(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, void* buf, kal_uintptr len,
+                    kal_message* msg, kal_u64 tag) {
+    queue* q = of(qh);
+    if (!q) return kal_err_invalid;
+    int how = 0;
+    if (const int e = classify(h, how); e != kal_ok) return e;
+    const DWORD want = len > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(len);
+    if (how == 0) {
+        // A file: performed now, as kal_stream_read and kal_stream_write perform it.
+        const kal_intptr r = kind == op_kind::write ? kal_stream_write(kal_stream{ word }, buf, len)
+                                                    : kal_stream_read(kal_stream{ word }, buf, len);
+        AcquireSRWLockExclusive(&q->lock);
+        const bool ok = finish(q, tag, r);
+        ReleaseSRWLockExclusive(&q->lock);
+        if (!ok) return kal_err_no_memory;
+        ring(q);
+        return kal_ok;
+    }
+    op* o = make_op(kind, tag, h, word);
+    if (!o) return kal_err_no_memory;
+    o->msg = msg;
+    AcquireSRWLockExclusive(&g_lock);
+    const bool moved = elsewhere(q, h);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (moved) { free_op(o); return kal_err_again; }
+    AcquireSRWLockExclusive(&q->lock);
+    if (busy(q, h, kind)) { ReleaseSRWLockExclusive(&q->lock); free_op(o); return kal_err_again; }
+    if (!associate(q, h)) {
+        const DWORD e = GetLastError();
+        ReleaseSRWLockExclusive(&q->lock);
+        free_op(o);
+        return okw::translate_win32(e);
+    }
+    if (const int e = enlist(q, o); e != kal_ok) { ReleaseSRWLockExclusive(&q->lock); free_op(o); return e; }
+    const int e = issue(q, o, buf, want);
+    ReleaseSRWLockExclusive(&q->lock);
+    ring(q);   // a transfer refused at once completed above
+    return e;
+}
+
+}  // namespace
+
+namespace okw {
+
+// Before a source is released: what is submitted upon it, in every queue, is cancelled. A
+// transfer's packet still arrives (the release cancels it too); a program's end completes now.
+void event_forget(void* h, kal_uintptr process_word) {
+    if (okw::atomic::load(&g_live) == 0) return;
+    AcquireSRWLockExclusive(&g_lock);
+    for (queue* q = g_queues; q; q = q->next) {
+        AcquireSRWLockExclusive(&q->lock);
+        bool any = false;
+        for (kal_uintptr i = q->ops_n; i-- > 0;) {
+            if (i >= q->ops_n) continue;
+            op* o = q->ops[i];
+            const bool match = process_word ? (o->kind == op_kind::exit && o->word == process_word)
+                                            : (o->kind != op_kind::exit && o->h == h);
+            if (!match) continue;
+            cancel(q, o);
+            any = true;
+        }
+        if (h)
+            for (kal_uintptr i = 0; i < q->joined_n; ++i)
+                if (q->joined[i] == h) { q->joined[i] = q->joined[--q->joined_n]; break; }
+        ReleaseSRWLockExclusive(&q->lock);
+        if (any) ring(q);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+kal_uintptr event_props() {
+    return KAL_EVENT_PROP_PIPE | KAL_EVENT_PROP_CONN | KAL_EVENT_PROP_FILE
+         | (waits() ? KAL_EVENT_PROP_EXIT : 0);
+}
+
+void event_close(kal_event qh) {
+    queue* q = of(qh);
+    if (!q) return;
+    AcquireSRWLockExclusive(&g_lock);
+    for (queue** p = &g_queues; *p; p = &(*p)->next)
+        if (*p == q) { *p = q->next; break; }
+    okw::atomic::fetch_add(&g_live, -1);
+    ReleaseSRWLockExclusive(&g_lock);
+    // What has not completed is cancelled, and each transfer's packet is waited for: the system
+    // writes into the record and the caller's buffer until it arrives (clause 7.24, item 4).
+    kal_uintptr pending = 0;
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) {
+        op* o = q->ops[i];
+        if (o->kind == op_kind::exit) {
+            if (wait_calls* w = waits()) w->cancel(o->wait, 1);
+            continue;
+        }
+        CancelIoEx(o->h, &o->ov);
+        ++pending;
+    }
+    while (pending) {
+        OVERLAPPED_ENTRY_ e[16];
+        ULONG n = 0;
+        if (!GetQueuedCompletionStatusEx(q->port, e, 16, &n, INFINITE, FALSE)) break;
+        for (ULONG i = 0; i < n; ++i)
+            if (e[i].lpCompletionKey == kKeyTransfer && listed(q, reinterpret_cast<op*>(e[i].lpOverlapped))) --pending;
+    }
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) free_op(q->ops[i]);
+    CloseHandle(q->port);
+    if (q->ops) kal_free(q->ops, q->ops_cap * sizeof(op*), alignof(op*));
+    if (q->joined) kal_free(q->joined, q->joined_cap * sizeof(HANDLE), alignof(HANDLE));
+    if (q->ready) kal_free(q->ready, q->ready_cap * sizeof(done), alignof(done));
+    q->magic = 0;
+    kal_free(q, sizeof(queue), alignof(queue));
+}
+
+}  // namespace okw
+
+extern "C" {
+
+int kal_event_open(kal_event* out) {
+    if (!out) return kal_err_invalid;
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+    if (!port) return okw::translate_win32(GetLastError());
+    auto* q = static_cast<queue*>(kal_alloc(sizeof(queue), alignof(queue)));
+    if (!q) { CloseHandle(port); return kal_err_no_memory; }
+    q->magic = kMagic;
+    q->port = port;
+    q->lock = SRWLOCK_{};
+    q->waiting = 0;
+    q->ops = nullptr; q->ops_n = 0; q->ops_cap = 0;
+    q->joined = nullptr; q->joined_n = 0; q->joined_cap = 0;
+    q->ready = nullptr; q->ready_n = 0; q->ready_cap = 0;
+    q->seq = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    q->next = g_queues;
+    g_queues = q;
+    okw::atomic::fetch_add(&g_live, 1);
+    ReleaseSRWLockExclusive(&g_lock);
+    out->h = reinterpret_cast<kal_uintptr>(q);
+    return kal_ok;
+}
+
+int kal_event_read(kal_event q, kal_stream s, void* buf, kal_uintptr len, kal_u64 tag) {
+    if (!buf && len) return kal_err_invalid;
+    HANDLE h = reinterpret_cast<HANDLE>(s.h);
+    if (okw::is_socket_handle(h) && okw::read_ended(reinterpret_cast<SOCKET>(h))) {
+        // Its read direction was ended (kal_conn_shutdown): the end of input, as kal_stream_read says.
+        queue* p = of(q);
+        if (!p) return kal_err_invalid;
+        AcquireSRWLockExclusive(&p->lock);
+        const bool ok = finish(p, tag, 0);
+        ReleaseSRWLockExclusive(&p->lock);
+        if (!ok) return kal_err_no_memory;
+        ring(p);
+        return kal_ok;
+    }
+    return submit_transfer(q, op_kind::read, h, s.h, buf, len, nullptr, tag);
+}
+
+int kal_event_write(kal_event q, kal_stream s, const void* buf, kal_uintptr len, kal_u64 tag) {
+    if (!buf && len) return kal_err_invalid;
+    return submit_transfer(q, op_kind::write, reinterpret_cast<HANDLE>(s.h), s.h, const_cast<void*>(buf), len, nullptr, tag);
+}
+
+int kal_event_recv(kal_event q, kal_conn c, kal_message* m, kal_u64 tag) {
+    if (!m || m->size < sizeof(kal_message)) return kal_err_invalid;
+    if (okw::message_conn(c.h)) return kal_err_not_supported;   // a synchronous message pipe
+    const SOCKET s = okw::unpack_socket(c.h);
+    if (s == INVALID_SOCKET) return kal_err_invalid;
+    return submit_transfer(q, op_kind::recv, reinterpret_cast<HANDLE>(s), static_cast<kal_uintptr>(s),
+                           m->bytes, m->len, m, tag);
+}
+
+int kal_event_accept(kal_event qh, kal_listener l, kal_u64 tag) {
+    if (okw::message_conn(l.h)) return kal_err_not_supported;   // a synchronous message pipe
+    queue* q = of(qh);
+    if (!q) return kal_err_invalid;
+    const SOCKET listening = okw::unpack_socket(l.h);
+    if (listening == INVALID_SOCKET) return kal_err_invalid;
+    auto* n = okw::net_or_null();
+    if (!n) return kal_err_io;
+    // The accepted socket is made beforehand, of the listener's family, as AcceptEx takes it.
+    ksockaddr_storage local{};
+    int local_len = static_cast<int>(sizeof local);
+    if (n->sockname(listening, &local, &local_len) != 0) return okw::last_socket_error();
+    const int family = local.pad[0] | (local.pad[1] << 8);
+    pfn_AcceptEx accept_ex = nullptr;
+    const unsigned char guid[16] = { 0xf1, 0x7d, 0x36, 0xb5, 0xac, 0xcb, 0xcf, 0x11,
+                                     0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92 };   // WSAID_ACCEPTEX
+    DWORD got = 0;
+    if (n->ioctl(listening, 0xC8000006u /* SIO_GET_EXTENSION_FUNCTION_POINTER */, const_cast<unsigned char*>(guid),
+                 sizeof guid, &accept_ex, sizeof accept_ex, &got, nullptr, nullptr) != 0 || !accept_ex)
+        return okw::last_socket_error();
+    const SOCKET fresh = n->socket(family, SOCK_STREAM_, 0, nullptr, 0, WSA_FLAG_OVERLAPPED_);
+    if (fresh == INVALID_SOCKET) return okw::last_socket_error();
+    HANDLE h = reinterpret_cast<HANDLE>(listening);
+    op* o = make_op(op_kind::accept, tag, h, l.h);
+    if (!o) { n->close(fresh); return kal_err_no_memory; }
+    o->accepted = fresh;
+    AcquireSRWLockExclusive(&g_lock);
+    const bool moved = elsewhere(q, h);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (moved) { free_op(o); return kal_err_again; }
+    AcquireSRWLockExclusive(&q->lock);
+    if (busy(q, h, op_kind::accept)) { ReleaseSRWLockExclusive(&q->lock); free_op(o); return kal_err_again; }
+    if (!associate(q, h)) {
+        const DWORD e = GetLastError();
+        ReleaseSRWLockExclusive(&q->lock);
+        free_op(o);
+        return okw::translate_win32(e);
+    }
+    if (const int e = enlist(q, o); e != kal_ok) { ReleaseSRWLockExclusive(&q->lock); free_op(o); return e; }
+    const DWORD room = sizeof(ksockaddr_storage) + 16;
+    DWORD received = 0;
+    if (!accept_ex(listening, fresh, o->address, 0, room, room, &received, &o->ov)
+        && n->last_error() != 997 /* WSA_IO_PENDING */) {
+        const int e = okw::last_socket_error();
+        unlist(q, o);
+        free_op(o);
+        ReleaseSRWLockExclusive(&q->lock);
+        return e;
+    }
+    ReleaseSRWLockExclusive(&q->lock);
+    return kal_ok;
+}
+
+int kal_event_exit(kal_event qh, kal_process p, kal_u64 tag) {
+    queue* q = of(qh);
+    if (!q) return kal_err_invalid;
+    wait_calls* w = waits();
+    if (!w) return kal_err_not_supported;
+    void* process = nullptr;
+    if (const int e = okw::process_waitable(p, &process); e != kal_ok) return e;
+    op* o = make_op(op_kind::exit, tag, process, p.h);
+    if (!o) return kal_err_no_memory;
+    if (w->create(&o->wait, 0x1F0003u /* all access */, nullptr) < 0) { free_op(o); return kal_err_no_memory; }
+    AcquireSRWLockExclusive(&q->lock);
+    for (kal_uintptr i = 0; i < q->ops_n; ++i)
+        if (!q->ops[i]->detached && q->ops[i]->kind == op_kind::exit && q->ops[i]->word == p.h) {
+            ReleaseSRWLockExclusive(&q->lock);
+            free_op(o);
+            return kal_err_again;
+        }
+    if (const int e = enlist(q, o); e != kal_ok) { ReleaseSRWLockExclusive(&q->lock); free_op(o); return e; }
+    o->seq = ++q->seq;
+    unsigned char signalled = 0;
+    const long r = w->associate(o->wait, q->port, process, reinterpret_cast<void*>(kKeyEnd), o, 0,
+                                o->seq, &signalled);
+    if (r < 0) {
+        unlist(q, o);
+        free_op(o);
+        ReleaseSRWLockExclusive(&q->lock);
+        return okw::translate_nt(r);
+    }
+    if (signalled) {
+        // Ended already: answered now; a packet that still arrives finds the record detached.
+        ended(q, o);
+        o->detached = true;
+        ReleaseSRWLockExclusive(&q->lock);
+        ring(q);
+        return kal_ok;
+    }
+    ReleaseSRWLockExclusive(&q->lock);
+    return kal_ok;
+}
+
+int kal_event_post(kal_event qh, kal_u64 tag) {
+    queue* q = of(qh);
+    if (!q) return kal_err_invalid;
+    AcquireSRWLockExclusive(&q->lock);
+    const bool ok = finish(q, tag, 0);
+    ReleaseSRWLockExclusive(&q->lock);
+    if (!ok) return kal_err_no_memory;
+    ring(q);
+    return kal_ok;
+}
+
+int kal_event_cancel(kal_event qh, kal_u64 tag) {
+    queue* q = of(qh);
+    if (!q) return kal_err_invalid;
+    AcquireSRWLockExclusive(&q->lock);
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) {
+        op* o = q->ops[i];
+        if (o->detached || o->cancelled || o->tag != tag) continue;
+        cancel(q, o);
+        ReleaseSRWLockExclusive(&q->lock);
+        ring(q);
+        return kal_ok;
+    }
+    ReleaseSRWLockExclusive(&q->lock);
+    return kal_err_not_found;
+}
+
+kal_intptr kal_event_wait(kal_event qh, kal_completion* out, kal_uintptr count, kal_u64 timeout_ns) {
+    queue* q = of(qh);
+    if (!q || (count && !out)) return -kal_err_invalid;
+    for (kal_uintptr i = 0; i < count; ++i)
+        if (out[i].size < sizeof(kal_completion)) return -kal_err_invalid;
+    if (okw::atomic::exchange(&q->waiting, 1)) return -kal_err_again;
+    const kal_u64 began = kal_time_monotonic();
+    kal_intptr handed = 0;
+    for (;;) {
+        AcquireSRWLockExclusive(&q->lock);
+        if (q->ready_n) {
+            const kal_uintptr n = q->ready_n < count ? q->ready_n : count;
+            for (kal_uintptr i = 0; i < n; ++i) {
+                out[i].tag = q->ready[i].tag;
+                out[i].result = q->ready[i].result;
+                out[i].word = q->ready[i].word;
+                out[i].count = q->ready[i].count;
+            }
+            for (kal_uintptr i = n; i < q->ready_n; ++i) q->ready[i - n] = q->ready[i];
+            q->ready_n -= n;
+            handed = static_cast<kal_intptr>(n);
+        }
+        ReleaseSRWLockExclusive(&q->lock);
+        if (handed || count == 0) break;
+        DWORD ms = INFINITE;
+        if (timeout_ns != KAL_EVENT_FOREVER) {
+            const kal_u64 spent = kal_time_monotonic() - began;
+            if (spent >= timeout_ns && timeout_ns != 0) break;
+            const kal_u64 left = timeout_ns == 0 ? 0 : timeout_ns - spent;
+            const kal_u64 left_ms = (left + 999999ull) / 1000000ull;
+            ms = left_ms >= 0xfffffffeull ? 0xfffffffeu : static_cast<DWORD>(left_ms);
+        }
+        OVERLAPPED_ENTRY_ e[16];
+        ULONG n = 0;
+        if (!GetQueuedCompletionStatusEx(q->port, e, 16, &n, ms, FALSE)) {
+            const DWORD err = GetLastError();
+            if (err != 258 /* WAIT_TIMEOUT */) { okw::atomic::store(&q->waiting, 0); return -okw::translate_win32(err); }
+            n = 0;
+        }
+        AcquireSRWLockExclusive(&q->lock);
+        for (ULONG i = 0; i < n; ++i) {
+            op* o = reinterpret_cast<op*>(e[i].lpOverlapped);
+            if (e[i].lpCompletionKey == kKeyTransfer) {
+                if (o && listed(q, o)) arrived(q, o);
+            } else if (e[i].lpCompletionKey == kKeyEnd) {
+                if (!o || !listed(q, o) || (o->seq & 0xffffffffull) != e[i].dwNumberOfBytesTransferred) continue;
+                if (!o->detached) ended(q, o);
+                unlist(q, o);
+                free_op(o);
+            }
+        }
+        ReleaseSRWLockExclusive(&q->lock);
+        if (n == 0 && timeout_ns == 0) break;
+    }
+    okw::atomic::store(&q->waiting, 0);
+    return handed;
+}
+
+}  // extern "C"

@@ -617,6 +617,22 @@ OKW_IMPORT BOOL   OKW_API K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTER
 OKW_IMPORT HANDLE OKW_API CreateIoCompletionPort(HANDLE, HANDLE, unsigned long long, DWORD);
 OKW_IMPORT BOOL   OKW_API GetQueuedCompletionStatus(HANDLE, DWORD*, unsigned long long*, OVERLAPPED**, DWORD);
 
+// openkal.event (0.24.1, openkal 0.27.1): a queue is a completion port, taken from several entries
+// at once, and woken by a packet this implementation posts. A pipe kal_process_pipe makes is opened
+// overlapped, as a named pipe of one instance.
+struct OVERLAPPED_ENTRY_ {
+    unsigned long long lpCompletionKey;
+    OVERLAPPED*        lpOverlapped;
+    unsigned long long Internal;
+    DWORD              dwNumberOfBytesTransferred;
+};
+static_assert(sizeof(OVERLAPPED_ENTRY_) == 32, "OVERLAPPED_ENTRY");
+OKW_IMPORT BOOL   OKW_API GetQueuedCompletionStatusEx(HANDLE, OVERLAPPED_ENTRY_*, ULONG, ULONG*, DWORD, BOOL);
+OKW_IMPORT BOOL   OKW_API PostQueuedCompletionStatus(HANDLE, DWORD, unsigned long long, OVERLAPPED*);
+inline constexpr DWORD FILE_FLAG_OVERLAPPED_  = 0x40000000u;
+inline constexpr DWORD PIPE_ACCESS_INBOUND_   = 0x00000001u;
+inline constexpr DWORD ERROR_NOT_FOUND_       = 1168u;
+
 // ── openkal 0.23 ────────────────────────────────────────────────────────────
 //
 // A handle granted to a started program is a duplicate made inheritable for
@@ -876,3 +892,9 @@ using pfn_WSASendTo   = int (OKW_API*)(SOCKET, WSABUF_*, DWORD, DWORD*, DWORD,
                                        const void*, int, OVERLAPPED*, LPVOID);
 using pfn_WSARecvFrom = int (OKW_API*)(SOCKET, WSABUF_*, DWORD, DWORD*, DWORD*,
                                        void*, int*, OVERLAPPED*, LPVOID);
+// openkal.event (0.24.1): an accept completed by the port (AcceptEx, reached through WSAIoctl), and
+// the option that makes the accepted socket the listener's.
+using pfn_WSAIoctl    = int (OKW_API*)(SOCKET, DWORD, void*, DWORD, void*, DWORD, DWORD*,
+                                       OVERLAPPED*, LPVOID);
+using pfn_setsockopt  = int (OKW_API*)(SOCKET, int, int, const char*, int);
+using pfn_AcceptEx    = BOOL (OKW_API*)(SOCKET, SOCKET, void*, DWORD, DWORD, DWORD, DWORD*, OVERLAPPED*);
