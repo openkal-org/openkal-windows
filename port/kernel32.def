@@ -57,6 +57,7 @@ GetProcessHeap
 GetProcessId
 GetProcessTimes
 GetQueuedCompletionStatus
+GetQueuedCompletionStatusEx
 GetStdHandle
 GetSystemDirectoryW
 GetSystemInfo
@@ -80,6 +81,7 @@ OpenJobObjectW
 OpenProcess
 OpenThread
 PeekNamedPipe
+PostQueuedCompletionStatus
 ProcessIdToSessionId
 QueryInformationJobObject
 QueryPerformanceCounter
