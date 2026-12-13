@@ -178,26 +178,24 @@ bool asynchronous(HANDLE h) {
     return (mode & kSynchronous) == 0;
 }
 
-// THE HANDLE'S PORT IS THE QUEUE'S. Replaced at every submission where the system replaces an
-// association (Windows 8.1); where it does not, a handle is associated once, for good, and the
-// queue remembers which until the handle is released (okw::event_forget). Caller holds the lock.
-long long g_replaces = 0;   // 0 not asked, 1 yes, -1 no
-
+// THE HANDLE'S PORT IS THE QUEUE'S. A handle never associated is associated (CreateIoCompletionPort);
+// one associated before --- with another queue's port, or with this one --- has its association
+// replaced (FileReplaceCompletionInformation, Windows 8.1), which replaces an association and does
+// not make one. Where the system cannot replace one, a handle stays with the first queue it was
+// submitted to, which remembers it until it is released (okw::event_forget). Caller holds the lock.
 bool associate(queue* q, HANDLE h) {
-    if (okw::atomic::load(&g_replaces) >= 0) {
-        okw::io_status_block io{};
-        completion_information info{ q->port, reinterpret_cast<void*>(kKeyTransfer) };
-        const long r = okw::NtSetInformationFile(h, &io, &info, sizeof info, kFileReplaceCompletionInformation);
-        if (r >= 0) { okw::atomic::store(&g_replaces, 1); return true; }
-        if (r != static_cast<long>(0xC0000003u) /* STATUS_INVALID_INFO_CLASS */
-            && r != static_cast<long>(0xC0000002u) /* STATUS_NOT_IMPLEMENTED */) return false;
-        okw::atomic::store(&g_replaces, -1);
+    if (CreateIoCompletionPort(h, q->port, kKeyTransfer, 0) != nullptr) {
+        if (grow(q->joined, q->joined_n, q->joined_cap, q->joined_n + 1)) q->joined[q->joined_n++] = h;
+        return true;
     }
+    okw::io_status_block io{};
+    completion_information info{ q->port, reinterpret_cast<void*>(kKeyTransfer) };
+    const long r = okw::NtSetInformationFile(h, &io, &info, sizeof info, kFileReplaceCompletionInformation);
+    if (r >= 0) return true;
+    if (r != static_cast<long>(0xC0000003u) /* STATUS_INVALID_INFO_CLASS */
+        && r != static_cast<long>(0xC0000002u) /* STATUS_NOT_IMPLEMENTED */) return false;
     for (kal_uintptr i = 0; i < q->joined_n; ++i) if (q->joined[i] == h) return true;
-    if (!grow(q->joined, q->joined_n, q->joined_cap, q->joined_n + 1)) return false;
-    if (CreateIoCompletionPort(h, q->port, kKeyTransfer, 0) == nullptr) return false;
-    q->joined[q->joined_n++] = h;
-    return true;
+    return false;
 }
 
 // What a transfer's status says, as the operation of the same name answers.
