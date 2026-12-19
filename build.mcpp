@@ -73,6 +73,26 @@ bool host_is_windows() {
     return env_or_empty("MCPP_HOST").contains("windows");
 }
 
+// The system's import libraries in the C library's sysroot (0.24.2): a mingw-w64
+// sysroot carries them, complete, under `lib/` or `<arch>-w64-mingw32/lib/`, for
+// every architecture it serves. Asked of the files, as the note above asks the
+// system: a clang build from another system over such a sysroot (`aarch64-windows-gnu`)
+// had ours shadow them, and libc++'s critical sections were then not found.
+bool sysroot_has_import_libraries() {
+    const std::string arch = env_or_empty("MCPP_TARGET_ARCH");
+    std::error_code ec;
+    // The sysroot the compiler is given (`MCPP_TOOLCHAIN_SYSROOT`, the paired MinGW-w64
+    // sysroot from mcpp 2026.12.20.1), else the target's.
+    for (auto name : { "MCPP_TOOLCHAIN_SYSROOT", "MCPP_TARGET_SYSROOT" }) {
+        const std::string sysroot = env_or_empty(name);
+        if (sysroot.empty()) continue;
+        for (auto candidate : { std::format("{}/lib/libkernel32.a", sysroot),
+                                std::format("{}/{}-w64-mingw32/lib/libkernel32.a", sysroot, arch) })
+            if (std::filesystem::exists(candidate, ec)) return true;
+    }
+    return false;
+}
+
 // The tool that turns a `.def` into an import library.
 //
 // ITS NAME IS A PROPERTY OF THE COMPILER FAMILY, NOT OF THE PACKAGE. LLVM
@@ -133,21 +153,35 @@ int main() {
     // ⇒ The gap this file exists to close is the clang one: the LLVM payload is
     // a compiler, not a system, and it brings no import libraries at all.
     if (compiler_family() != "clang") return 0;
+    // ⇒ And not over a C library whose sysroot carries them (the mingw-w64 sysroot).
+    if (sysroot_has_import_libraries()) return 0;
 
     const std::string out  = env_or_empty("MCPP_OUT_DIR");
     const std::string root = env_or_empty("MCPP_MANIFEST_DIR");
     if (out.empty() || root.empty()) return 0;
     const std::string tool = dlltool();
 
+    // THE MACHINE IS THE TARGET'S (0.24.2). An import library records it, and the
+    // linker refuses one of another machine: an aarch64 build given these lists
+    // as x86-64 failed with `libntdll.a(ntdll.dll): machine type x64 conflicts
+    // with arm64` (okrun cross-built for aarch64-windows-gnu, measured). The
+    // 32-bit ABI is not one of them: see port/README.md.
+    const std::string arch = env_or_empty("MCPP_TARGET_ARCH");
+    const char* machine = arch == "aarch64" ? "arm64"
+                        : arch == "x86_64" || arch.empty() ? "i386:x86-64"
+                        : nullptr;
+    if (machine == nullptr) {
+        std::cerr << "openkal-windows: no import libraries for the architecture "
+                  << arch << " (x86_64 and aarch64 have them; port/README.md)\n";
+        return 1;
+    }
+
     for (auto name : { "kernel32", "ntdll", "shell32", "synchronization",
                        "bcrypt", "advapi32" }) {
         const auto def = std::format("{}/port/{}.def", root, name);
         const auto lib = std::format("{}/lib{}.a", out, name);
-        // `-m i386:x86-64` is stated. See port/README.md: the 32-bit ABI
-        // would need `@N` decoration on these names, which is a property of
-        // that ABI rather than of the list.
         const auto cmd = std::format(
-            "\"{}\" -m i386:x86-64 -d \"{}\" -l \"{}\"", tool, def, lib);
+            "\"{}\" -m {} -d \"{}\" -l \"{}\"", tool, machine, def, lib);
         if (std::system(cmd.c_str()) != 0) {
             std::cerr << "openkal-windows: could not build the import library "
                          "for " << name << " (" << cmd << ")\n";

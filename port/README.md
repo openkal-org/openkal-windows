@@ -44,9 +44,11 @@ loads iphlpapi and crypt32 from that directory alone when `/etc` is first read.
 Neither of those two libraries is linked: a program that never reads `/etc` never
 maps them.
 
-## x86-64 only, and the reason is stated rather than assumed
+## x86-64 and AArch64, and the reason the 32-bit ABI is not one of them
 
-`llvm-dlltool` is invoked with `-m i386:x86-64`. On the 32-bit ABI these names
-would need `@N` stdcall decoration, which is a property of that ABI rather than
-of this list. That target is not built today; when it is, this is where it is
-answered.
+`llvm-dlltool` is invoked with the target's machine: `-m i386:x86-64` for
+x86_64, `-m arm64` for aarch64 (0.24.2), as the build program reads
+`MCPP_TARGET_ARCH`. The names are the same on both: the 64-bit ABIs decorate
+none of them. On the 32-bit ABI they would need `@N` stdcall decoration, which is
+a property of that ABI rather than of this list. That target is not built today;
+the build program refuses an architecture it has no machine for.

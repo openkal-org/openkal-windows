@@ -2,6 +2,20 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.2 changes (openkal 0.27.1)
+
+- **The import libraries are the target's machine's.** A clang build from another system generates
+  them from `port/*.def` with the target's machine (`-m arm64` for aarch64, `-m i386:x86-64` for
+  x86_64), as `MCPP_TARGET_ARCH` states it; an aarch64 link was refused with `machine type x64
+  conflicts with arm64`. An architecture with no machine here is refused by name.
+- **None is generated over a C library whose sysroot carries them.** The MinGW-w64 base lists every
+  name of these libraries for each architecture it serves; this package's lists name the forty-five it
+  calls and were searched first, so a program over that base (libc++'s critical sections and
+  directory iteration, libunwind) found 37 names missing. The build program reads the sysroot mcpp
+  gives its compiler (`MCPP_TOOLCHAIN_SYSROOT`, the paired base from mcpp 2026.12.20.1).
+- **Windows on ARM64 is a row of the continuous integration**: the conformance suite and this
+  package's tests cross-built for `aarch64-windows-gnu` and run on Windows 11 Arm.
+
 ## What 0.24.1 adds (openkal 0.27.1)
 
 - **`openkal.event`** (`src/event.cpp`): a queue is an I/O completion port, and the system completes
