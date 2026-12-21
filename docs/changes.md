@@ -2,6 +2,20 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.3 adds (openkal 0.27.2)
+
+**A unit's processor time and its limit** (`src/process.cpp`, clause 7.25). `kal_job_usage::cpu_ns`
+is the job's accounting (`TotalUserTime` and `TotalKernelTime`, which keep the programs that ended),
+and `KAL_PROCESS_PROP_JOB_CPU` is claimed where a job keeps its counts (not under wine, as for the
+memory). `KAL_JOB_LIMIT_PROCESSOR` is held by the job: its own time limit (`JOB_OBJECT_LIMIT_JOB_TIME`,
+user time counted from when it is set) is set to the time left, and told to post its end to the
+port rather than end the job; the context that waits on the port ends the whole job with the limit's
+status, so `kal_process_wait` reports `KAL_TERMINATED_LIMIT`. The job counts user time alone, so the
+same context reads the job's whole time again after the time left over twice the processors (10 to
+500 ms). Setting the memory ceiling again keeps a time limit (`PRESERVE_JOB_TIME`) rather than start
+it over. `KAL_SPAWN_NO_NETWORK` is not claimed: an AppContainer holds a program off the network but
+also off the user's files.
+
 ## What 0.24.2 changes (openkal 0.27.1)
 
 - **The import libraries are the target's machine's.** A clang build from another system generates

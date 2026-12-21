@@ -611,6 +611,15 @@ inline constexpr int  JobObjectAssociateCompletionPortInformation_ = 7;
 inline constexpr int  JobObjectLimitViolationInformation_ = 13;
 inline constexpr DWORD JOB_OBJECT_LIMIT_JOB_MEMORY_ = 0x200u;
 inline constexpr DWORD JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_ = 10u;
+// openkal 0.27.2: a unit's processor time. The job's own time limit counts its
+// user time since the limit was set (`ThisPeriodTotalUserTime'), and reports
+// reaching it on the port where it is told to post rather than end the job.
+inline constexpr DWORD JOB_OBJECT_LIMIT_JOB_TIME_ = 0x4u;
+inline constexpr DWORD JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME_ = 0x40u;
+inline constexpr DWORD JOB_OBJECT_MSG_END_OF_JOB_TIME_ = 1u;
+inline constexpr int  JobObjectEndOfJobTimeInformation_ = 6;
+inline constexpr DWORD JOB_OBJECT_POST_AT_END_OF_JOB_ = 1u;
+struct JOB_END_OF_TIME_ { DWORD EndOfJobTimeAction; };
 OKW_IMPORT BOOL   OKW_API QueryInformationJobObject(HANDLE, int, LPVOID, DWORD, DWORD*);
 OKW_IMPORT BOOL   OKW_API IsProcessInJob(HANDLE, HANDLE, BOOL*);
 OKW_IMPORT BOOL   OKW_API K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX_*, DWORD);
