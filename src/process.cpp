@@ -7,6 +7,7 @@
 #include <openkal/memory.h>
 #include <openkal/random.h>
 #include <openkal/fs.h>
+#include <openkal/task.h>
 
 namespace okw { bool node_identity(void* h, kal_u64 out[2]); }  // fs.cpp
 
@@ -413,7 +414,11 @@ bool keeps_job_memory() {
     return answer == 1;
 }
 
-struct limited { HANDLE job; int ended; };
+struct limited {
+    HANDLE   job;
+    int      ended;
+    kal_u64  processor;   // 0.27.2: nanoseconds of the job's user and kernel time; 0 for none
+};
 // The number a job ended for its limit gives its programs: one with the
 // customer bit set, which no status of this system's own has.
 constexpr UINT kLimitCode = 0xE0DA1001u;
@@ -423,17 +428,58 @@ SRWLOCK_ g_limited_lock{};
 HANDLE g_port = nullptr;
 int g_watching = 0;
 
+// A job's user and kernel time, of every program it has held (the job's
+// accounting keeps the ended ones), in nanoseconds.
+bool job_time(HANDLE job, kal_u64& ns) {
+    JOB_ACCOUNTING_ a{};
+    if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation_, &a, sizeof a, nullptr)) return false;
+    ns = static_cast<kal_u64>(a.TotalUserTime + a.TotalKernelTime) * 100u;
+    return true;
+}
+
+// Ended for its limit: marked before it is ended, so that a wait that returns
+// because of the end already finds why. Called with the lock held.
+void end_for_limit(limited& r) {
+    r.ended = 1;
+    TerminateJobObject(r.job, kLimitCode);
+}
+
+// A PROCESSOR LIMIT IS HELD BY THE JOB AND MADE EXACT BY THIS CONTEXT (0.27.2).
+// The job's own limit counts user time alone, so it is set to the time left
+// when the limit is placed and reports when the unit's user time has used it
+// (the unit's whole time is then past the limit); the kernel time a unit spends
+// is seen here, by reading the job's accounting again after the time left over
+// twice the processors (10 to 500 ms).
+DWORD processor_wait_ms() {
+    kal_uintptr processors = kal_task_parallelism();
+    if (processors == 0) processors = 1;
+    kal_u64 wait_ns = 0;
+    bool any = false;
+    AcquireSRWLockExclusive(&g_limited_lock);
+    for (auto& r : g_limited) {
+        if (!r.job || !r.processor || r.ended) continue;
+        kal_u64 used = 0;
+        if (!job_time(r.job, used)) continue;
+        if (used >= r.processor) { end_for_limit(r); continue; }
+        const kal_u64 within = (r.processor - used) / (2 * processors);
+        if (!any || within < wait_ns) wait_ns = within;
+        any = true;
+    }
+    ReleaseSRWLockExclusive(&g_limited_lock);
+    if (!any) return 0xFFFFFFFFu;   // INFINITE
+    const kal_u64 ms = wait_ns / 1000000u;
+    return static_cast<DWORD>(ms < 10 ? 10 : ms > 500 ? 500 : ms);
+}
+
 DWORD OKW_API watch(LPVOID) {
     for (;;) {
+        const DWORD wait = processor_wait_ms();
         DWORD message = 0; unsigned long long key = 0; OVERLAPPED* detail = nullptr;
-        if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, INFINITE)) continue;
-        if (message != JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_) continue;
+        if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, wait)) continue;
+        if (message != JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_ && message != JOB_OBJECT_MSG_END_OF_JOB_TIME_) continue;
         AcquireSRWLockExclusive(&g_limited_lock);
         for (auto& r : g_limited)
-            if (r.job && reinterpret_cast<unsigned long long>(r.job) == key) {
-                r.ended = 1;
-                TerminateJobObject(r.job, kLimitCode);
-            }
+            if (r.job && reinterpret_cast<unsigned long long>(r.job) == key) end_for_limit(r);
         ReleaseSRWLockExclusive(&g_limited_lock);
     }
 }
@@ -1243,6 +1289,8 @@ int kal_process_job_usage(kal_job j, kal_job_usage* out) {
     u.members = a.ActiveProcesses;
     if (QueryInformationJobObject(h, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr))
         u.memory_bytes = v.JobMemory;
+    // 0.27.2: the job's accounting, the ended programs included.
+    u.cpu_ns = static_cast<kal_u64>(a.TotalUserTime + a.TotalKernelTime) * 100u;
     const kal_u32 n = out->self_size < sizeof u ? out->self_size : static_cast<kal_u32>(sizeof u);
     auto* d = reinterpret_cast<unsigned char*>(out);
     const auto* s = reinterpret_cast<const unsigned char*>(&u);
@@ -1253,15 +1301,37 @@ int kal_process_job_usage(kal_job j, kal_job_usage* out) {
 // A LIMIT ON A UNIT (openkal 0.20), held by the job and its end made whole by
 // the context that waits on the job's reports.
 int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
-    if (kind != KAL_JOB_LIMIT_MEMORY) return kal_err_invalid;
+    if (kind != KAL_JOB_LIMIT_MEMORY && kind != KAL_JOB_LIMIT_PROCESSOR) return kal_err_invalid;
     if (!keeps_job_memory()) return kal_err_not_supported;
     HANDLE h = okw::unpack(j.h);
     if (!h) return kal_err_invalid;
     JOB_LIMITS limits{};
     if (!QueryInformationJobObject(h, JobObjectExtendedLimitInformation_, &limits, sizeof limits, nullptr))
         return okw::translate_win32(GetLastError());
-    if (value == 0) limits.LimitFlags &= ~JOB_OBJECT_LIMIT_JOB_MEMORY_;
-    else { limits.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY_; limits.JobMemoryLimit = value; }
+    // A JOB'S TIME LIMIT IS COUNTED FROM WHEN IT IS SET, so setting the other
+    // limits again would start it over: a time limit already placed is kept
+    // with PRESERVE_JOB_TIME, which the two flags cannot be given together.
+    const bool timed = (limits.LimitFlags & JOB_OBJECT_LIMIT_JOB_TIME_) != 0;
+    limits.LimitFlags &= ~JOB_OBJECT_LIMIT_JOB_TIME_;
+    if (timed) limits.LimitFlags |= JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME_;
+    if (kind == KAL_JOB_LIMIT_MEMORY) {
+        if (value == 0) limits.LimitFlags &= ~JOB_OBJECT_LIMIT_JOB_MEMORY_;
+        else { limits.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY_; limits.JobMemoryLimit = value; }
+    } else {
+        limits.LimitFlags &= ~JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME_;
+        if (value != 0) {
+            // The user time left: the job's whole time so far is taken from the
+            // value, so its report comes when the whole time is past it.
+            kal_u64 used = 0;
+            if (!job_time(h, used)) return okw::translate_win32(GetLastError());
+            const kal_u64 left = value > used ? (value - used) / 100u : 1u;
+            limits.LimitFlags |= JOB_OBJECT_LIMIT_JOB_TIME_;
+            limits.PerJobUserTimeLimit = static_cast<long long>(left == 0 ? 1u : left);
+            JOB_END_OF_TIME_ post{ JOB_OBJECT_POST_AT_END_OF_JOB_ };
+            if (!SetInformationJobObject(h, JobObjectEndOfJobTimeInformation_, &post, sizeof post))
+                return okw::translate_win32(GetLastError());
+        }
+    }
 
     AcquireSRWLockExclusive(&g_limited_lock);
     limited* row = nullptr;
@@ -1277,8 +1347,9 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
             ReleaseSRWLockExclusive(&g_limited_lock);
             return okw::translate_win32(why);
         }
-        *row = limited{ h, 0 };
+        *row = limited{ h, 0, 0 };
     }
+    if (row && kind == KAL_JOB_LIMIT_PROCESSOR) row->processor = value;
     ReleaseSRWLockExclusive(&g_limited_lock);
     if (!SetInformationJobObject(h, JobObjectExtendedLimitInformation_, &limits, sizeof limits))
         return okw::translate_win32(GetLastError());
@@ -1296,6 +1367,9 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
                 return okw::translate_win32(GetLastError());
             }
             CloseHandle(t);
+        } else if (kind == KAL_JOB_LIMIT_PROCESSOR) {
+            // The context may be waiting with no time to watch: it looks again.
+            PostQueuedCompletionStatus(g_port, 0, 0, nullptr);
         }
     }
     return kal_ok;
@@ -1473,6 +1547,7 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | KAL_PROCESS_PROP_PIPE
   | KAL_PROCESS_PROP_JOB
   | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_USAGE | KAL_PROCESS_PROP_JOB_LIMIT_HARD : 0u)   // 0.16
+  | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_CPU : 0u)   // 0.24.3 (openkal 0.27.2)
   | KAL_PROCESS_PROP_BOUND_LIFETIME    // K5: a job that ends with this program
   | KAL_PROCESS_PROP_STOP_REQUESTED    // K3: the routine handles, and the word is read
   | KAL_PROCESS_PROP_OPEN_ID
