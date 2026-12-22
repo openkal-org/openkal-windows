@@ -1802,6 +1802,20 @@ okw_uptr final_name(void* h, wchar_t* out, okw_uptr cap) {
     return n - skip;
 }
 
+// The same name with that prefix, for a call that reads its name as this system's shell does and
+// so takes no more than 259 characters of it (CreateSymbolicLinkW, unless the program's manifest
+// says `longPathAware', which is not this library's to say).
+okw_uptr unparsed_name(const wchar_t* w, okw_uptr n, wchar_t* out, okw_uptr cap) {
+    const bool share = n >= 2 && w[0] == L'\\' && w[1] == L'\\';
+    const wchar_t* prefix = share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+    okw_uptr at = 0;
+    for (; prefix[at] != 0; ++at) if (at < cap) out[at] = prefix[at];
+    if (at + n + 1 >= cap) return 0;
+    for (okw_uptr i = share ? 2 : 0; i < n; ++i) out[at++] = w[i];
+    out[at] = 0;
+    return at;
+}
+
 bool absolute_wide(const wchar_t* w, okw_uptr n) {
     return (n >= 2 && w[1] == L':') || (n >= 2 && w[0] == L'\\' && w[1] == L'\\');
 }
@@ -1856,6 +1870,7 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
 
     struct scratch { wchar_t dir[okw::kMaxName]; wchar_t link[okw::kMaxName];
                      wchar_t target[okw::kMaxName]; wchar_t resolved[okw::kMaxName];
+                     wchar_t unparsed[okw::kMaxName + 8];
                      unsigned char reparse[16384]; };
     auto* w = static_cast<scratch*>(kal_alloc(sizeof(scratch), alignof(scratch)));
     if (!w) return kal_err_no_memory;
@@ -1878,7 +1893,8 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
     const bool directory = (flags & KAL_FS_LINK_DIRECTORY) != 0;
     const DWORD sym_flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
                           | (directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0u);
-    const bool made = CreateSymbolicLinkW(w->link, w->target, sym_flags) != 0;
+    if (unparsed_name(w->link, at, w->unparsed, okw::kMaxName + 8) == 0) return kal_err_invalid;
+    const bool made = CreateSymbolicLinkW(w->unparsed, w->target, sym_flags) != 0;
     const DWORD why = made ? 0 : GetLastError();
     // THE NODE IS ASKED FOR, AND NOT ONLY THE RESULT. Measured on the
     // continuous-integration runners: the call reported failure and the link
