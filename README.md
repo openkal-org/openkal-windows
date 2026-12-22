@@ -9,12 +9,12 @@ what turns "this interface is not Unix's shape" from a claim into an observation
 openkal = "^0.27.2"
 
 [target.'cfg(windows)'.dependencies]
-openkal-windows = "^0.24.4"
+openkal-windows = "^0.24.5"
 ```
 
 | | |
 |---|---|
-| Release | 0.24.4, for openkal 0.27.2 |
+| Release | 0.24.5, for openkal 0.27.2 |
 | Interfaces | fourteen of the fifteen (`openkal.space` is declined: no primitive here starts a context in a copy of the address space); `openkal.event` over an I/O completion port |
 | Toolchains | `x86_64-windows-gnu` (GCC producing PE) and the MSVC ABI through LLVM |
 | Dependencies | no C runtime and no vendor SDK, on either side: the system's functions are declared in `src/win32.h` and bound by `port/*.def` |

@@ -2,6 +2,12 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.5 corrects
+
+A write to a console is taken whatever its length. The text was converted in chunks of 4096 bytes into
+2048 characters: a chunk of more was refused, and the write failed with nothing of it shown. A help page
+with colours, which is one write, printed nothing (openxlings/xlings#794).
+
 ## What 0.24.4 corrects
 
 A symbolic link is made at a name of any length. `CreateSymbolicLinkW` was given the name in the form
