@@ -2,6 +2,14 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.4 corrects
+
+A symbolic link is made at a name of any length. `CreateSymbolicLinkW` was given the name in the form
+the system parses, which it takes to 259 characters before build 26100 (Windows Server 2022,
+Windows 11 23H2) unless the program declares `longPathAware`: an archive holding such a link did not
+unpack below a long directory, with "No such file or directory", while its files did. The name is given
+with the `\\?\` prefix.
+
 ## What 0.24.3 adds (openkal 0.27.2)
 
 **A unit's processor time and its limit** (`src/process.cpp`, clause 7.25). `kal_job_usage::cpu_ns`
