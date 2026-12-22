@@ -1803,8 +1803,8 @@ okw_uptr final_name(void* h, wchar_t* out, okw_uptr cap) {
 }
 
 // The same name with that prefix, for a call that reads its name as this system's shell does and
-// so takes no more than 259 characters of it (CreateSymbolicLinkW before build 26100, unless the
-// program's manifest says `longPathAware', which is not this library's to say).
+// so takes no more than 259 characters of it (CreateSymbolicLinkW, unless the program's manifest
+// says `longPathAware', which is not this library's to say).
 okw_uptr unparsed_name(const wchar_t* w, okw_uptr n, wchar_t* out, okw_uptr cap) {
     const bool share = n >= 2 && w[0] == L'\\' && w[1] == L'\\';
     const wchar_t* prefix = share ? L"\\\\?\\UNC\\" : L"\\\\?\\";

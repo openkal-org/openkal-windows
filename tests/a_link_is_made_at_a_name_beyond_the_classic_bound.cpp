@@ -1,6 +1,6 @@
 // A link whose absolute name is longer than MAX_PATH is made, for a file and for a directory, and
-// reads back (openkal-windows 0.24.4). An archive with a link of 260 characters did not unpack on
-// Windows Server 2022, while its files, which are opened by handle, did.
+// reads back (openkal-windows 0.24.4). An archive with a link of 260 characters did not unpack,
+// while its files, which are opened by handle, did.
 #include <cstdio>
 #include <cstring>
 #include <openkal/fs.h>
