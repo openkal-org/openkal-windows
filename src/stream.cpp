@@ -104,8 +104,11 @@ kal_intptr write_console(void* h, const unsigned char* p, kal_uintptr len) {
     // The whole characters of (held bytes, then p), in chunks; an incomplete
     // last character is carried.
     kal_uintptr at = 0;
-    wchar_t wide[2048];
-    unsigned char bytes[4096];
+    // A byte makes one character at most, so a chunk always fits what it is converted into: a chunk
+    // twice as long was refused whole and its text lost (xlings#794, 0.24.5).
+    constexpr int kChunk = 2048;
+    wchar_t wide[kChunk];
+    unsigned char bytes[kChunk];
     while (held > 0 || at < len) {
         kal_uintptr n = 0;
         while (held > 0 && n < held) { bytes[n] = head[n]; ++n; }
@@ -125,7 +128,7 @@ kal_intptr write_console(void* h, const unsigned char* p, kal_uintptr len) {
         }
         if (end == 0) continue;
         const int w = MultiByteToWideChar(65001 /* CP_UTF8 */, 0, reinterpret_cast<const char*>(bytes),
-                                          static_cast<int>(end), wide, 2048);
+                                          static_cast<int>(end), wide, kChunk);
         if (w <= 0) return -kal_err_invalid;
         for (int done = 0; done < w; ) {
             DWORD written = 0;
