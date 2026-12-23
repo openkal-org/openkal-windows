@@ -37,7 +37,8 @@ directory its attributes say; a local socket's name and the nodes of the Linux s
 one was a link, and an enquiry about a socket's name failed with `kal_err_io`. A message-shaped listener that had no
 room for its next instance makes one at the next accept; it accepted nothing more. A file recorded as only to be read is
 removed, and replaced by a rename, as any other: its name is the directory's. Both were refused, and a program could not
-remove a git repository, whose objects are such files.
+remove a git repository, whose objects are such files. A link whose content is `.' is made: the content was read as the
+name of the directory itself and handed on empty, which the system refuses, so a root's `usr' -> `.' was never there.
 
 ## What 0.24.5 corrects
 

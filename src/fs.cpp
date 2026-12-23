@@ -1983,7 +1983,7 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
 
     const okw_uptr dn = final_name(root, w->dir, okw::kMaxName);
     if (dn == 0) return okw::translate_win32(GetLastError());
-    okw::wide_name wn(name, len), wt(target, target_len);
+    okw::wide_name wn(name, len), wt(target, target_len, false);
     if (!wn.ok || !wt.ok) return kal_err_invalid;
     const okw_uptr nn = wn.string.length / 2, tn = wt.string.length / 2;
     if (dn + 1 + nn + 1 >= okw::kMaxName || tn + 1 >= okw::kMaxName) return kal_err_invalid;

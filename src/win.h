@@ -374,7 +374,8 @@ struct wide_name {
     wchar_t buffer[kMaxName];
     unicode_string string;
     bool ok;
-    wide_name(const char* utf8, okw_uptr len);
+    // `looked_up': the name is opened or made. A link's content is not: it is written as given.
+    wide_name(const char* utf8, okw_uptr len, bool looked_up = true);
 };
 
 // The reverse, for reporting a name this environment produced.
