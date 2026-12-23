@@ -275,6 +275,7 @@ enum : DWORD {
     ERROR_MORE_DATA             = 234,
     ERROR_FILE_NOT_FOUND        = 2,
     ERROR_PATH_NOT_FOUND        = 3,
+    ERROR_NOT_SAME_DEVICE       = 17,
     ERROR_NO_MORE_FILES         = 18,
     ERROR_FILE_EXISTS           = 80,
     ERROR_ALREADY_EXISTS        = 183,

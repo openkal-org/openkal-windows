@@ -62,8 +62,9 @@ UTest paused{"a_unit_of_busy_programs_is_paused_by_the_system", [] {
     const kal_u64 at = spent();
     kal_time_sleep(500000000u);
     expect(spent() == at) << "none of them runs: " << spent() - at;
-    expect(kal_process_job_pause(unit) == kal_ok && kal_process_job_resume(unit) == kal_ok) << "it was paused once, however often it was asked";
-    expect(eventually([&] { return spent() > at; })) << "and they go on";
+    expect(kal_process_job_pause(unit) == kal_ok) << "it is paused again, which changes nothing";
+    expect(kal_process_job_resume(unit) == kal_ok && eventually([&] { return spent() > at; })) << "once resumed, they go on";
+    expect(kal_process_job_resume(unit) == kal_ok) << "it is resumed again, which changes nothing";
 
     // Paused again, it is observed by its reference and ended without being resumed.
     char reference[256]{};
@@ -72,7 +73,8 @@ UTest paused{"a_unit_of_busy_programs_is_paused_by_the_system", [] {
     kal_u32 state = 0;
     expect(kal_process_job_reference(unit, reference, sizeof reference, &used) == kal_ok && kal_process_job_open(reference, used, &seen) == kal_ok
            && kal_process_job_observe(seen, reference, used, &state) == kal_ok && state == KAL_JOB_OCCUPIED) << "its reference observes it";
-    expect(kal_process_job_pause(unit) == kal_ok && kal_process_job_terminate(unit) == kal_ok);
+    expect(kal_process_job_pause(unit) == kal_ok);
+    expect(fatal(kal_process_job_terminate(unit) == kal_ok));
     int status = 0, terminated = 0;
     expect(kal_process_wait(first, &status, &terminated) == kal_ok && terminated == 1) << "it ends paused";
     expect(eventually([&] { return kal_process_job_members(unit, ids, 16, &n) == kal_ok && n == 0; })) << "with all its programs: " << n;

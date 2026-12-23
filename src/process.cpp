@@ -571,8 +571,13 @@ struct member_list {
 struct JOB_FREEZE_ { DWORD Operations; unsigned char Freeze, Swap, Reserved[2]; DWORD HighEdgeFilter, LowEdgeFilter; };
 static_assert(sizeof(JOB_FREEZE_) == 16, "JOBOBJECT_FREEZE_INFORMATION");
 bool set_frozen(HANDLE job, bool on) {
-    JOB_FREEZE_ f{ 1u, static_cast<unsigned char>(on ? 1 : 0), 0, {}, 0, 0 };
-    return SetInformationJobObject(job, 18, &f, sizeof f) != FALSE;
+    JOB_FREEZE_ f{ 1u, static_cast<unsigned char>(on ? 1 : 0), 0, {}, 0, 0 }, now{};
+    if (SetInformationJobObject(job, 18, &f, sizeof f)) return true;
+    // The system refuses what is so already, whoever made it so (measured: ERROR_INVALID_PARAMETER).
+    const DWORD why = GetLastError();
+    const bool so = QueryInformationJobObject(job, 18, &now, sizeof now, nullptr) && (now.Freeze != 0) == on;
+    SetLastError(why);
+    return so;
 }
 // Whether the environment does it, asked of a job without a program.
 bool freezes() {

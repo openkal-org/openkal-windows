@@ -1466,7 +1466,6 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */) return kal_err_exists;
-    if (n == static_cast<long>(0xC00000D4) /* STATUS_NOT_SAME_DEVICE */) return kal_err_not_supported;
     if (!okw::ok(n)) return okw::translate_nt(n);
     wrote(target_root, b, blen);
     return kal_ok;

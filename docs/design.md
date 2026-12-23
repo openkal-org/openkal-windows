@@ -23,8 +23,9 @@ member remains. Closing an observation handle does not terminate the unit.
 | hand over | the handle duplicated out of the sender, as every handle in a message |
 
 Suspending each program instead was not taken: a suspension is counted, so two holders that pause a unit would
-have to resume it twice, and a program started meanwhile would be missed. Whether the environment freezes a job is
-asked of an empty one; where it does not (wine), `KAL_PROCESS_PROP_JOB_PAUSE` is not claimed.
+have to resume it twice, and a program started meanwhile would be missed. A job is frozen or it is not; the system
+refuses to make it what it is, and is then asked for its state. A unit within a unit has a state of its own, and
+runs when neither is frozen. Whether the environment freezes a job is asked of an empty one; where it does not (wine), `KAL_PROCESS_PROP_JOB_PAUSE` is not claimed.
 
 ## What this environment settles
 

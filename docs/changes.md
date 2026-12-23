@@ -18,6 +18,7 @@ Views of a started program (clauses 7.27 to 7.29) and a directory whose changes 
 not offered; their properties are not claimed, and what asks for one is refused.
 
 Corrected: a directory with fewer rights keeps them when it is sent in a message; it arrived with all of them.
+A rename between two volumes is `kal_err_not_supported`; it was reported as a failure of the device.
 
 ## What 0.24.5 corrects
 

@@ -55,6 +55,7 @@ int translate_win32(unsigned long e) {
         case ERROR_USER_MAPPED_FILE:        return kal_err_permission;
         case ERROR_CALL_NOT_IMPLEMENTED:
         case ERROR_NOT_SUPPORTED:
+        case ERROR_NOT_SAME_DEVICE:         // which only a copy reaches
         case ERROR_INVALID_FUNCTION:        return kal_err_not_supported;
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
