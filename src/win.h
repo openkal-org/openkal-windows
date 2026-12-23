@@ -165,8 +165,10 @@ enum : unsigned long {
 };
 
 struct file_rename_information {
-    unsigned char replace_if_exists;
-    unsigned char pad[7];
+    union {
+        unsigned char replace_if_exists;
+        unsigned long flags;               // of the extended class: file_rename_*
+    };
     void*         root_directory;
     unsigned long file_name_length;
     wchar_t       file_name[1];
@@ -237,6 +239,9 @@ enum : int {
     file_disposition_information_ex_class = 64,
     file_end_of_file_information_class = 20,
     file_rename_information_class    = 10,
+    file_rename_information_ex_class = 65,
+    file_rename_replace_if_exists    = 0x1,
+    file_rename_posix_semantics      = 0x2,
     file_link_information_class      = 11,   // the rename record's layout (0.25)
     file_id_full_directory_information_class = 38,
 };

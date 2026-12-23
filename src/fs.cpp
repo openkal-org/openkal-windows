@@ -1349,10 +1349,7 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
                                              | okw::file_disposition_posix_semantics };
     long d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex,
                                        okw::file_disposition_information_ex_class);
-    constexpr long invalid_info_class = static_cast<long>(0xC0000003);
-    constexpr long invalid_parameter  = static_cast<long>(0xC000000D);
-    constexpr long not_supported      = static_cast<long>(0xC00000BB);
-    if (d == invalid_info_class || d == invalid_parameter || d == not_supported) {
+    if (class_refused(d)) {
         okw::file_disposition_information info{ 1 };
         d = okw::NtSetInformationFile(h, &s, &info, sizeof info,
                                       okw::file_disposition_information_class);
@@ -1391,16 +1388,23 @@ static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
     // A RENAME THAT DOES NOT REPLACE (0.17) is the same record with this one
     // field clear: the object manager refuses with a name collision and changes
     // nothing, on every format that renames at all.
-    info->replace_if_exists = replace ? 1 : 0;
+    //
+    // THE FILE REPLACED MAY BE OPEN (0.24.6, clause 7.14): the extended class
+    // asks for the semantics a removal asks for above, and the plain one
+    // refuses such a file. A volume without the class is given the plain one.
+    info->flags = okw::file_rename_posix_semantics | (replace ? okw::file_rename_replace_if_exists : 0u);
     info->root_directory = target_root;
     info->file_name_length = w.string.length;
     for (unsigned i = 0; i < w.string.length / 2; ++i) info->file_name[i] = w.buffer[i];
 
     okw::io_status_block s{};
-    const long n = okw::NtSetInformationFile(
-        h, &s, info, static_cast<unsigned long>(sizeof(okw::file_rename_information)
-                                                + w.string.length),
-        okw::file_rename_information_class);
+    const auto bytes = static_cast<unsigned long>(sizeof(okw::file_rename_information) + w.string.length);
+    long n = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
+    if (class_refused(n)) {
+        info->flags = 0;
+        info->replace_if_exists = replace ? 1 : 0;
+        n = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_class);
+    }
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (!replace && n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */)
@@ -1453,7 +1457,7 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
     auto* info = static_cast<okw::file_rename_information*>(
         kal_alloc(storage_bytes, alignof(okw::file_rename_information)));
     if (!info) { okw::NtClose(h); return kal_err_no_memory; }
-    info->replace_if_exists = 0;
+    info->flags = 0;
     info->root_directory = target_root;
     info->file_name_length = w.string.length;
     for (unsigned i = 0; i < w.string.length / 2; ++i) info->file_name[i] = w.buffer[i];
