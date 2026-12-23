@@ -142,3 +142,67 @@ UTest only_read{"a_file_that_is_only_read_is_removed_and_replaced_as_any_other",
         expect(kal_fs_rename_flags(here, other, sizeof other - 1, here, kept, sizeof kept - 1, KAL_RENAME_NO_REPLACE) == kal_err_exists);
     expect(kal_fs_remove(here, other, sizeof other - 1) == kal_ok && kal_fs_remove(here, kept, sizeof kept - 1) == kal_ok);
 }};
+
+// A link to its own directory, as a root's `usr' -> `.' is one, and behind it a directory with a file link.
+UTest own_directory{"a_name_beneath_a_link_to_its_own_directory_is_reached", [] {
+    kal_dir here{};
+    char cwd[1024]; kal_uintptr cwd_len = 0;
+    expect(fatal(kal_fs_preopen(0, &here, cwd, sizeof cwd, &cwd_len) == kal_ok));
+    const auto n = [](const std::string& s) { return s.size(); };
+    const auto remove = [&](const std::string& s) { kal_fs_remove(here, s.data(), n(s)); };
+    const std::string root = "openkal-own.tmp", other = "openkal-other.tmp";
+    const std::string plain = root + "/include/plain.h", linked = root + "/include/linked.h", usr = root + "/usr", target = other + "/linked.h";
+    const auto clear = [&] { for (const auto& s : { usr, linked, plain, root + "/include", root, target, other }) remove(s); };
+    clear();
+    for (const auto& d : { root, root + "/include", other }) expect(fatal(kal_fs_mkdir(here, d.data(), n(d)) == kal_ok));
+    for (const auto& file : { plain, target }) {
+        kal_file f{};
+        expect(fatal(kal_fs_open(here, file.data(), n(file), KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f) == kal_ok));
+        kal_stream_write(kal_stream_of(kal_handle{ KAL_KIND_FILE, f.h }), "x", 1);
+        kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+    }
+    const std::string whole = std::string(cwd, cwd_len) + "/" + target;
+    const int made = kal_fs_link_create(here, linked.data(), n(linked), whole.data(), n(whole), 0);
+    if (made == kal_err_permission || made == kal_err_not_supported) { clear(); skip("no links are made here"); return; }
+    expect(fatal(made == kal_ok));
+    expect(fatal(kal_fs_link_create(here, usr.data(), n(usr), ".", 1, KAL_FS_LINK_DIRECTORY) == kal_ok));
+
+    const auto opened = [&](kal_dir base, const std::string& name) {
+        kal_file f{};
+        const int e = kal_fs_open(base, name.data(), n(name), KAL_OPEN_READ, &f);
+        if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+        return e;
+    };
+    const auto told = [&](kal_dir base, const std::string& name) {
+        kal_node_info i{};
+        i.self_size = sizeof i;
+        const int e = kal_fs_info(base, name.data(), n(name), 0, KAL_INFO_KIND, &i);
+        return e == kal_ok ? static_cast<int>(i.kind) : -e;
+    };
+    for (const std::string name : { "include/plain.h", "include/linked.h", "usr/include/plain.h", "usr/include/linked.h", "usr/usr/include/plain.h" }) {
+        const std::string below = root + "/" + name;
+        expect(opened(here, below) == kal_ok) << name << " from the working directory: " << opened(here, below) << ", told " << told(here, below);
+        kal_dir at{};
+        expect(fatal(kal_fs_open_dir(here, root.data(), n(root), &at) == kal_ok));
+        expect(opened(at, name) == kal_ok) << name << " from its root: " << opened(at, name) << ", told " << told(at, name);
+        kal_close(kal_handle{ KAL_KIND_DIR, at.h });
+    }
+    // By the whole name beneath the volume, which is how a name that begins at a root arrives.
+    for (kal_uintptr i = 0; i < kal_fs_preopen_count(); ++i) {
+        kal_dir volume{}; char drive[16]{}; kal_uintptr len = 0;
+        if (kal_fs_preopen(i, &volume, drive, sizeof drive, &len) != kal_ok || len != 2 || drive[1] != ':' || (drive[0] | 0x20) != (cwd[0] | 0x20)) continue;
+        const std::string name = std::string(cwd + 3, cwd_len - 3) + "/" + root + "/usr/include/linked.h";
+        expect(opened(volume, name) == kal_ok) << name << " from the volume: " << opened(volume, name) << ", told " << told(volume, name);
+    }
+    for (const std::string name : { "usr", "usr/include" }) {
+        const std::string below = root + "/" + name;
+        kal_dir at{};
+        const int e = kal_fs_open_dir(here, below.data(), n(below), &at);
+        expect(e == kal_ok) << name << " is entered: " << e << ", told " << told(here, below);
+        if (e != kal_ok) continue;
+        const std::string rest = name == "usr" ? "include/linked.h" : "linked.h";
+        expect(opened(at, rest) == kal_ok) << rest << " from " << name << ": " << opened(at, rest);
+        kal_close(kal_handle{ KAL_KIND_DIR, at.h });
+    }
+    clear();
+}};
