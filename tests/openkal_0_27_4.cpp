@@ -175,6 +175,20 @@ UTest own_directory{"a_name_beneath_a_link_to_its_own_directory_is_reached", [] 
             const int e = kal_fs_info(here, probe.data(), n(probe), KAL_FS_NO_RESOLVE, KAL_INFO_KIND, &i); return e == kal_ok ? static_cast<int>(i.kind) : -e; }());
         remove(probe);
     }
+    std::wstring full(cwd, cwd + cwd_len);
+    for (wchar_t& c : full) if (c == L'/') c = L'\\';
+    full += L"\\openkal-own.tmp\\probe";
+    for (const std::wstring& at : { full, L"\\\\?\\" + full })
+        for (const wchar_t* to : { L".", L".\\", L".\\.", L"..\\openkal-own.tmp", L"include" }) {
+            SetLastError(0);
+            const int made = CreateSymbolicLinkW(at.c_str(), to, 0x3);
+            const DWORD why = GetLastError();
+            const std::string probe = root + "/probe";
+            kal_node_info i{}; i.self_size = sizeof i;
+            const int e = kal_fs_info(here, probe.data(), n(probe), KAL_FS_NO_RESOLVE, KAL_INFO_KIND, &i);
+            std::printf("probe at %ls content %ls: made %d error %lu, told %d\n", at.c_str(), to, made, why, e == kal_ok ? static_cast<int>(i.kind) : -e);
+            remove(probe);
+        }
     const int at_usr = kal_fs_link_create(here, usr.data(), n(usr), ".", 1, KAL_FS_LINK_DIRECTORY);
     expect(fatal(at_usr == kal_ok)) << at_usr;
 
