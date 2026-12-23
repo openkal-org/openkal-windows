@@ -576,13 +576,13 @@ bool set_frozen(HANDLE job, bool on) {
 }
 // Whether the environment does it, asked of a job without a program.
 bool freezes() {
-    static int answer = -1;   // -1 not asked
-    int k = __atomic_load_n(&answer, __ATOMIC_ACQUIRE);
+    static volatile long long answer = -1;   // -1 not asked
+    long long k = okw::atomic::load(&answer);
     if (k < 0) {
         HANDLE job = CreateJobObjectW(nullptr, nullptr);
         k = job && set_frozen(job, true) && set_frozen(job, false) ? 1 : 0;
         if (job) CloseHandle(job);
-        __atomic_store_n(&answer, k, __ATOMIC_RELEASE);
+        okw::atomic::store(&answer, k);
     }
     return k == 1;
 }
@@ -603,7 +603,7 @@ using query_system_fn = long (OKW_API*)(int, void*, unsigned long, unsigned long
 // Whether every thread of every program of the job waits. A frozen one that waits for
 // something else than to be thawed is stopped before it takes a step.
 bool none_runs(HANDLE job) {
-    static const auto query = reinterpret_cast<query_system_fn>(okw::system_function(L"ntdll.dll", "NtQuerySystemInformation"));
+    const auto query = reinterpret_cast<query_system_fn>(okw::system_function(L"ntdll.dll", "NtQuerySystemInformation"));
     member_list members;
     if (!query || members.read(job) != kal_ok) return true;
     if (members.count() == 0) return true;
@@ -1825,7 +1825,7 @@ void unit_write(unit_reference::writer& w, const unit_identity& u) {
 // path the object manager keeps (NtQueryObject, ObjectNameInformation).
 using query_object_fn = long (OKW_API*)(HANDLE, int, void*, unsigned long, unsigned long*);
 bool unit_named(HANDLE job, char (&name)[96]) {
-    static const auto query = reinterpret_cast<query_object_fn>(okw::system_function(L"ntdll.dll", "NtQueryObject"));
+    const auto query = reinterpret_cast<query_object_fn>(okw::system_function(L"ntdll.dll", "NtQueryObject"));
     struct { okw::unicode_string name; wchar_t text[256]; } answer{};
     unsigned long used = 0;
     if (!query || !okw::ok(query(job, 1, &answer, sizeof answer, &used)) || answer.name.buffer == nullptr) return false;
