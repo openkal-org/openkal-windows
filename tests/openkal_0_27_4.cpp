@@ -13,6 +13,8 @@
 #include <openkal/version.h>
 import mcpplibs.mtest;
 
+extern "C" OKW_IMPORT BOOL OKW_API SetFileAttributesA(const char*, DWORD);
+
 using namespace mcpplibs::mtest;
 
 namespace {
@@ -108,4 +110,35 @@ UTest changed{"a_listing_and_an_enquiry_say_when_a_node_changed", [] {
     expect(met && (asked.present & KAL_INFO_CHANGED) == (listed.present & KAL_INFO_CHANGED) && asked.changed_ns == listed.changed_ns)
         << asked.changed_ns << " and " << listed.changed_ns;
     kal_fs_remove(here, file, sizeof file - 1);
+}};
+
+UTest only_read{"a_file_that_is_only_read_is_removed_and_replaced_as_any_other", [] {
+    kal_dir here{};
+    char name[1]; kal_uintptr len = 0;
+    expect(fatal(kal_fs_preopen(0, &here, name, 0, &len) == kal_ok));
+    static constexpr char kept[] = "openkal-only-read.tmp", other[] = "openkal-replaces.tmp";
+    const auto make = [&](const char* file, const char* text, bool read_only) {
+        kal_file f{};
+        expect(fatal(kal_fs_open(here, file, std::strlen(file), KAL_OPEN_WRITE | KAL_OPEN_CREATE | KAL_OPEN_TRUNCATE, &f) == kal_ok));
+        kal_stream_write(kal_stream_of(kal_handle{ KAL_KIND_FILE, f.h }), text, std::strlen(text));
+        kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+        if (read_only) expect(fatal(SetFileAttributesA(file, FILE_ATTRIBUTE_READONLY) != 0));
+    };
+    const auto kind = [&](const char* file) {
+        kal_node_info i{};
+        i.self_size = sizeof i;
+        return kal_fs_info(here, file, std::strlen(file), 0, KAL_INFO_KIND | KAL_INFO_SIZE, &i) == kal_ok ? i : kal_node_info{};
+    };
+    make(kept, "x", true);
+    expect(kal_fs_remove(here, kept, sizeof kept - 1) == kal_ok) << "it is removed";
+    expect(kind(kept).kind == kal_node_absent);
+    make(kept, "x", true);
+    make(other, "longer", false);
+    expect(kal_fs_rename(here, other, sizeof other - 1, here, kept, sizeof kept - 1) == kal_ok) << "it is replaced";
+    expect(kind(kept).size == 6 && kind(other).kind == kal_node_absent);
+    // Where nothing is to be replaced it stays.
+    make(other, "x", false);
+    if ((kal_fs_props(here) & KAL_FS_PROP_RENAME_NO_REPLACE) != 0)
+        expect(kal_fs_rename_flags(here, other, sizeof other - 1, here, kept, sizeof kept - 1, KAL_RENAME_NO_REPLACE) == kal_err_exists);
+    expect(kal_fs_remove(here, other, sizeof other - 1) == kal_ok && kal_fs_remove(here, kept, sizeof kept - 1) == kal_ok);
 }};

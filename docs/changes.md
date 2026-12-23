@@ -35,7 +35,9 @@ one released a moment before is the new source's; it was `kal_err_again` until t
 back. A reparse point is a link where it holds a name --- a symbolic link, a junction --- and otherwise the file or
 directory its attributes say; a local socket's name and the nodes of the Linux subsystem are `kal_node_other`. Every
 one was a link, and an enquiry about a socket's name failed with `kal_err_io`. A message-shaped listener that had no
-room for its next instance makes one at the next accept; it accepted nothing more.
+room for its next instance makes one at the next accept; it accepted nothing more. A file recorded as only to be read is
+removed, and replaced by a rename, as any other: its name is the directory's. Both were refused, and a program could not
+remove a git repository, whose objects are such files.
 
 ## What 0.24.5 corrects
 

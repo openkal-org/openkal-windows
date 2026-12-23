@@ -1350,6 +1350,31 @@ int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
     return kal_ok;
 }
 
+// WHETHER A FILE MAY BE WRITTEN IS NO PART OF WHETHER ITS NAME IS REMOVED OR
+// GIVEN TO ANOTHER (0.24.6): the name is the directory's, as on the other two
+// systems. This one refuses both for a file recorded as only to be read, unless
+// it is told to pass over that; a volume or a system that does not know the
+// flag refuses it, and the record is then taken back first. Measured: git writes
+// its objects so, and no program above this one could remove a repository.
+static bool made_writable(void* root, const char* name, kal_uintptr len) {
+    void* h = nullptr;
+    if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
+                               okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h)))
+        return false;
+    okw::file_basic_information basic{};
+    okw::io_status_block s{};
+    bool changed = false;
+    if (okw::ok(okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class))
+        && (basic.attributes & FILE_ATTRIBUTE_READONLY) != 0) {
+        okw::file_basic_information without{};    // a time of zero is left as it is
+        without.attributes = basic.attributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
+        if (without.attributes == 0) without.attributes = FILE_ATTRIBUTE_NORMAL;
+        changed = okw::ok(okw::NtSetInformationFile(h, &s, &without, sizeof without, okw::file_basic_information_class));
+    }
+    okw::NtClose(h);
+    return changed;
+}
+
 int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     void* root = dir_handle(base);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
@@ -1375,16 +1400,23 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     // record asks for them here; a volume or a system without the class answers
     // with a refusal of the class, and the default disposition is then set,
     // which is what `kal_fs_props' reports for that volume.
-    okw::io_status_block s{};
-    okw::file_disposition_information_ex ex{ okw::file_disposition_delete
-                                             | okw::file_disposition_posix_semantics };
-    long d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex,
-                                       okw::file_disposition_information_ex_class);
-    if (class_refused(d)) {
-        okw::file_disposition_information info{ 1 };
-        d = okw::NtSetInformationFile(h, &s, &info, sizeof info,
-                                      okw::file_disposition_information_class);
-    }
+    const auto dispose = [&] {
+        okw::io_status_block s{};
+        okw::file_disposition_information_ex ex{ okw::file_disposition_delete | okw::file_disposition_posix_semantics
+                                                 | okw::file_disposition_ignore_readonly };
+        long d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex, okw::file_disposition_information_ex_class);
+        if (class_refused(d)) {
+            ex.flags &= ~okw::file_disposition_ignore_readonly;
+            d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex, okw::file_disposition_information_ex_class);
+        }
+        if (class_refused(d)) {
+            okw::file_disposition_information info{ 1 };
+            d = okw::NtSetInformationFile(h, &s, &info, sizeof info, okw::file_disposition_information_class);
+        }
+        return d;
+    };
+    long d = dispose();
+    if (d == static_cast<long>(0xC0000121) /* STATUS_CANNOT_DELETE */ && made_writable(root, name, len)) d = dispose();
     okw::NtClose(h);
     if (!okw::ok(d)) return okw::translate_nt(d);
     wrote(root, name, len);
@@ -1423,19 +1455,31 @@ static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
     // THE FILE REPLACED MAY BE OPEN (0.24.6, clause 7.14): the extended class
     // asks for the semantics a removal asks for above, and the plain one
     // refuses such a file. A volume without the class is given the plain one.
-    info->flags = okw::file_rename_posix_semantics | (replace ? okw::file_rename_replace_if_exists : 0u);
+    info->flags = okw::file_rename_posix_semantics
+                | (replace ? okw::file_rename_replace_if_exists | okw::file_rename_ignore_readonly : 0u);
     info->root_directory = target_root;
     info->file_name_length = w.string.length;
     for (unsigned i = 0; i < w.string.length / 2; ++i) info->file_name[i] = w.buffer[i];
 
     okw::io_status_block s{};
     const auto bytes = static_cast<unsigned long>(sizeof(okw::file_rename_information) + w.string.length);
-    long n = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
-    if (class_refused(n)) {
-        info->flags = 0;
-        info->replace_if_exists = replace ? 1 : 0;
-        n = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_class);
-    }
+    const auto rename = [&](unsigned long flags) {
+        info->flags = flags;
+        long r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
+        if (class_refused(r) && (flags & okw::file_rename_ignore_readonly) != 0) {
+            info->flags = flags & ~static_cast<unsigned long>(okw::file_rename_ignore_readonly);
+            r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
+        }
+        if (class_refused(r)) {
+            info->flags = 0;
+            info->replace_if_exists = replace ? 1 : 0;
+            r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_class);
+        }
+        return r;
+    };
+    const unsigned long flags = info->flags;
+    long n = rename(flags);
+    if (replace && n == static_cast<long>(0xC0000022) /* STATUS_ACCESS_DENIED */ && made_writable(target_root, b, blen)) n = rename(flags);
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (!replace && n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */)
