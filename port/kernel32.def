@@ -18,6 +18,7 @@ CreateJobObjectW
 CreateNamedPipeW
 CreatePipe
 CreateProcessW
+CreateSemaphoreW
 CreateSymbolicLinkW
 CreateThread
 CreateToolhelp32Snapshot
@@ -79,6 +80,7 @@ MapViewOfFile
 MultiByteToWideChar
 OpenJobObjectW
 OpenProcess
+OpenSemaphoreW
 OpenThread
 PeekNamedPipe
 PostQueuedCompletionStatus
@@ -90,8 +92,10 @@ QueryPerformanceFrequency
 QueryThreadCycleTime
 ReadFile
 ReadProcessMemory
+RegisterWaitForSingleObject
 ReleaseSRWLockExclusive
 ReleaseSRWLockShared
+ReleaseSemaphore
 RemoveVectoredExceptionHandler
 ResumeThread
 SetConsoleCtrlHandler
