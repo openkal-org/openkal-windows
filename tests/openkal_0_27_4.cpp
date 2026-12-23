@@ -165,7 +165,18 @@ UTest own_directory{"a_name_beneath_a_link_to_its_own_directory_is_reached", [] 
     const int made = kal_fs_link_create(here, linked.data(), n(linked), whole.data(), n(whole), 0);
     if (made == kal_err_permission || made == kal_err_not_supported) { clear(); skip("no links are made here"); return; }
     expect(fatal(made == kal_ok));
-    expect(fatal(kal_fs_link_create(here, usr.data(), n(usr), ".", 1, KAL_FS_LINK_DIRECTORY) == kal_ok));
+    // TEMPORARY: what the system says to each content, asked of it directly.
+    for (const wchar_t* to : { L".", L".\\", L"..", L"..\\openkal-own.tmp", L"include", L".\\include", L"include\\..", L".\\." }) {
+        SetLastError(0);
+        const int made = CreateSymbolicLinkW(L"openkal-own.tmp\\probe", to, 0x3);
+        const DWORD why = GetLastError();
+        const std::string probe = root + "/probe";
+        std::printf("probe content %ls: made %d error %lu, told %d\n", to, made, why, [&] { kal_node_info i{}; i.self_size = sizeof i;
+            const int e = kal_fs_info(here, probe.data(), n(probe), KAL_FS_NO_RESOLVE, KAL_INFO_KIND, &i); return e == kal_ok ? static_cast<int>(i.kind) : -e; }());
+        remove(probe);
+    }
+    const int at_usr = kal_fs_link_create(here, usr.data(), n(usr), ".", 1, KAL_FS_LINK_DIRECTORY);
+    expect(fatal(at_usr == kal_ok)) << at_usr;
 
     const auto opened = [&](kal_dir base, const std::string& name) {
         kal_file f{};
