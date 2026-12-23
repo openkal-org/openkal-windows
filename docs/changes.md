@@ -2,6 +2,23 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.6 adds (openkal 0.27.4)
+
+- **A unit that keeps its programs, listed, paused and handed over** (`src/process.cpp`, clause 7.26).
+  Every unit here is a job object, which no member leaves, so `KAL_SPAWN_KEEP_UNIT` asks for nothing but the
+  right to carry it in a message (`KAL_CONN_PROP_JOBS`). `kal_process_job_members` is the job's list, the units
+  its members made among them. `kal_process_job_pause` freezes the job, which is how this system suspends its
+  own applications: one act for the whole unit, what is started into it afterwards included.
+  `kal_process_job_reference` reads the name every unit's job now has. `kal_process_name` is the program's file.
+- **What a flush promises**: `KAL_FS_PROP_DURABLE_FLUSH` on NTFS, ReFS and the FAT family.
+- **When a file's entry last changed** (`kal_node_info::changed_ns`), in an enquiry and in a listing.
+- A start may carry 64 grants instead of 16.
+
+Views of a started program (clauses 7.27 to 7.29) and a directory whose changes are kept apart (clause 7.30) are
+not offered; their properties are not claimed, and what asks for one is refused.
+
+Corrected: a directory with fewer rights keeps them when it is sent in a message; it arrived with all of them.
+
 ## What 0.24.5 corrects
 
 A write to a console is taken whatever its length. The text was converted in chunks of 4096 bytes into

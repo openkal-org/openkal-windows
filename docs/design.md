@@ -12,6 +12,20 @@ that the members have ended, and it cannot be opened again.
 Retirement checks the live continuation identity and requires that no external
 member remains. Closing an observation handle does not terminate the unit.
 
+## A unit held from outside
+
+| openkal 0.27.4 | On this system |
+|---|---|
+| a unit that keeps its programs | every job object; none allows a member to break away |
+| list | the job's process identifiers, nested jobs included |
+| pause, resume | the job is frozen and thawed (`JobObjectFreezeInformation`, a class the headers reserve), and the threads' states are read until none runs |
+| refer | the job's name, `Local\openkal-unit-` and 32 random digits, read from the object |
+| hand over | the handle duplicated out of the sender, as every handle in a message |
+
+Suspending each program instead was not taken: a suspension is counted, so two holders that pause a unit would
+have to resume it twice, and a program started meanwhile would be missed. Whether the environment freezes a job is
+asked of an empty one; where it does not (wine), `KAL_PROCESS_PROP_JOB_PAUSE` is not claimed.
+
 ## What this environment settles
 
 **The file interface is not a Unix shape.** openkal has no global namespace of

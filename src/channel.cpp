@@ -18,23 +18,29 @@
 //
 //     <count: u32> <sender: u32> { <kind: u32> <value: u64> } x count <the caller's bytes>
 //
+// A directory's kind carries above it the rights the handle was attenuated to (openkal 0.27.4),
+// and the receiver's handle has those: an earlier receiver finds a kind it does not know.
+//
 // A MESSAGE THAT DOES NOT FIT STAYS. A read of no bytes waits for the next
 // message and answers ERROR_MORE_DATA without taking any of it; its size and
 // its header are then read with PeekNamedPipe, which takes nothing.
 #include "win.h"
 #include "internal.h"
 #include "handle.h"
+#include "rights.h"
 #include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
 #include <openkal/random.h>
 #include <openkal/stream.h>
+#include <openkal/types.h>
 
 namespace {
 
 constexpr kal_uintptr kMaxBytes = 65536;
 constexpr kal_uintptr kMaxHandles = 64;
 constexpr DWORD kEntry = 4 + 8;                       // kind, value
+constexpr kal_u32 kKindMask = 0xffu, kRightsAt = 16;  // in the entry's word for the kind
 constexpr DWORD kHead = 8;                            // count, sender
 constexpr DWORD kBuffer = kHead + kEntry * kMaxHandles + kMaxBytes;
 
@@ -61,6 +67,7 @@ HANDLE handle_of(const kal_handle& c) {
             HANDLE h = static_cast<HANDLE>(okw::unpack(okw::conn_word(c.h)));
             return is_channel(h) ? h : nullptr;
         }
+        case KAL_KIND_JOB:     return static_cast<HANDLE>(okw::unpack(okw::unit_word(c.h)));
         default:                return nullptr;
     }
 }
@@ -76,7 +83,18 @@ kal_uintptr kind_received(kal_uintptr kind) {
 kal_uintptr word_of(kal_uintptr kind, HANDLE h) {
     if (kind_received(kind) == KAL_KIND_STREAM_OWNED) return reinterpret_cast<kal_uintptr>(h);
     const kal_uintptr w = okw::pack(h);
+    if (kind == KAL_KIND_JOB && w != 0) return w | okw::kKeptUnit;
     return kind == KAL_KIND_CONN && w != 0 ? w | okw::kMessageConn : w;
+}
+
+// The handle one received with the word `word' becomes; 0 where there is no room for it,
+// and it is then still the caller's.
+kal_uintptr take(kal_u32 word, HANDLE h) {
+    if ((word & kKindMask) != KAL_KIND_DIR || (word >> kRightsAt) == 0) return word_of(word & kKindMask, h);
+    void* own = nullptr;
+    if (okw::rights::attenuate(h, word >> kRightsAt, nullptr, &own) != kal_ok) return 0;
+    CloseHandle(h);
+    return word_of(KAL_KIND_DIR, own);
 }
 
 // "\\.\pipe\openkal-channel-<process>-<count>", unique while this program runs.
@@ -134,9 +152,18 @@ int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
     if (!pipe || (len > 0 && bytes == nullptr) || (count > 0 && handles == nullptr)) return kal_err_invalid;
     if (len > kMaxBytes || count > kMaxHandles) return kal_err_invalid;
     HANDLE sources[kMaxHandles];
+    kal_u32 words[kMaxHandles];
     for (kal_uintptr i = 0; i < count; ++i) {
         sources[i] = handle_of(handles[i]);
         if (sources[i] == nullptr || sources[i] == INVALID_HANDLE_VALUE) return kal_err_invalid;
+        words[i] = static_cast<kal_u32>(handles[i].kind);
+        // Only a kept unit is carried (openkal 0.27.4, clause 7.26).
+        if (handles[i].kind == KAL_KIND_JOB && !okw::kept_unit(handles[i].h)) return kal_err_not_supported;
+        if (handles[i].kind != KAL_KIND_DIR) continue;
+        const okw_u32 rights = okw::rights::of(sources[i]);
+        // What is reached is recorded in a file of the sender's, which nothing carries.
+        if ((rights & okw::rights::recorded) != 0) return kal_err_not_supported;
+        words[i] |= rights << kRightsAt;
     }
     const DWORD head = kHead + static_cast<DWORD>(count) * kEntry;
     auto* message = static_cast<unsigned char*>(kal_alloc(head + len, 8));
@@ -155,7 +182,7 @@ int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
             return okw::translate_win32(e);
         }
         ++made;
-        put_u32(message + kHead + i * kEntry, static_cast<kal_u32>(handles[i].kind));
+        put_u32(message + kHead + i * kEntry, words[i]);
         put_u64(message + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copies[i]));
     }
     const auto* from = static_cast<const unsigned char*>(bytes);
@@ -214,19 +241,22 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
     if (sender == nullptr) return okw::translate_win32(GetLastError());
     int rc = kal_ok;
     for (kal_uintptr i = 0; i < n; ++i) {
-        const kal_uintptr kind = get_u32(head + kHead + i * kEntry);
+        const kal_u32 word = get_u32(head + kHead + i * kEntry);
         HANDLE theirs = reinterpret_cast<HANDLE>(get_u64(head + kHead + i * kEntry + 4));
         HANDLE mine = nullptr;
+        kal_uintptr h = 0;
         if (!DuplicateHandle(sender, theirs, GetCurrentProcess(), &mine, 0, FALSE,
                              DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
             rc = okw::translate_win32(GetLastError());
-            for (kal_uintptr k = 0; k < i; ++k)
-                CloseHandle(handles[k].kind == KAL_KIND_STREAM_OWNED
-                                ? reinterpret_cast<HANDLE>(handles[k].h)
-                                : static_cast<HANDLE>(okw::unpack(okw::conn_word(handles[k].h))));
+        } else if (h = take(word, mine); h == 0) {
+            CloseHandle(mine);
+            rc = kal_err_no_memory;
+        }
+        if (rc != kal_ok) {
+            for (kal_uintptr k = 0; k < i; ++k) kal_close(handles[k]);
             break;
         }
-        handles[i] = kal_handle{ kind_received(kind), word_of(kind, mine) };
+        handles[i] = kal_handle{ kind_received(word & kKindMask), h };
     }
     CloseHandle(sender);
     return rc;

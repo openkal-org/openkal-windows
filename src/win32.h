@@ -622,6 +622,13 @@ inline constexpr DWORD JOB_OBJECT_POST_AT_END_OF_JOB_ = 1u;
 struct JOB_END_OF_TIME_ { DWORD EndOfJobTimeAction; };
 OKW_IMPORT BOOL   OKW_API QueryInformationJobObject(HANDLE, int, LPVOID, DWORD, DWORD*);
 OKW_IMPORT BOOL   OKW_API IsProcessInJob(HANDLE, HANDLE, BOOL*);
+// openkal 0.27.4: the programs of a unit, and what a program is called. The list
+// follows its two counts.
+struct JOB_PROCESS_LIST_ { DWORD NumberOfAssignedProcesses, NumberOfProcessIdsInList; unsigned long long ProcessIdList[1]; };
+static_assert(sizeof(JOB_PROCESS_LIST_) == 16, "JOBOBJECT_BASIC_PROCESS_ID_LIST");
+inline constexpr int  JobObjectBasicProcessIdList_ = 3;
+inline constexpr DWORD ERROR_MORE_DATA_ = 234u;
+OKW_IMPORT BOOL   OKW_API QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, DWORD*);
 OKW_IMPORT BOOL   OKW_API K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX_*, DWORD);
 OKW_IMPORT HANDLE OKW_API CreateIoCompletionPort(HANDLE, HANDLE, unsigned long long, DWORD);
 OKW_IMPORT BOOL   OKW_API GetQueuedCompletionStatus(HANDLE, DWORD*, unsigned long long*, OVERLAPPED**, DWORD);

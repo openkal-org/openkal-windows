@@ -279,7 +279,7 @@ jobs:
           # the suite writes into because OPENKAL_CONFORMANCE_SECRET is set --- a
           # machine that exists for the run is the store's only user.
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event $extra
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart $extra
 
       # run-conformance.sh above has already pointed the manifest at the
       # specification's working tree and restored it through a trap; this
@@ -320,6 +320,28 @@ jobs:
           done
           test "$missing" -eq 0
           git checkout -- mcpp.toml
+
+      # The system freezes a job for whoever holds it (openkal 0.27.4), which this runner's
+      # administrator does not show: the same case as a user of no group but `Users'.
+      - name: An ordinary user's program pauses a unit
+        if: ${{ !cancelled() && matrix.target == '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem target -Recurse -Filter openkal_0_27_4.exe | Select-Object -First 1
+          $at = 'C:\Users\Public\openkal'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item $exe.FullName "$at\case.exe"
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser plain -Password $password | Out-Null
+          Add-LocalGroupMember Users plain
+          icacls $at /grant 'plain:(OI)(CI)M' | Out-Null
+          $as = [pscredential]::new("$env:COMPUTERNAME\plain", $password)
+          $run = Start-Process "$at\case.exe" -Credential $as -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\out.txt" -RedirectStandardError "$at\err.txt"
+          Get-Content "$at\out.txt", "$at\err.txt"
+          if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +a_unit_of_busy_programs' "$at\out.txt")) { throw 'the unit was not examined' }
 
       - name: This package's test runs, kept for the report
         if: always()
@@ -509,7 +531,7 @@ jobs:
           WINEDEBUG: '-all'
         run: |
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart \
             --target x86_64-windows-gnu
 
       - name: The exported surface is complete and contains nothing else
@@ -664,7 +686,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/collect.sh"
           OUT="$PWD/out" OPENKAL_CONFORMANCE_RUNNER="$RUNNER_TEMP/collect.sh" \
             bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart \
             $target
           sed "s|^openkal = .*$|openkal = { path = \".spec\" }|" mcpp.toml > mcpp.toml.next && mv mcpp.toml.next mcpp.toml
           mcpp test $target --no-run

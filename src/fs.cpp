@@ -68,9 +68,9 @@ kal_duration to_nanoseconds(okw_i64 ticks) {
 // operations later as "no such file".
 struct preopen { char name[okw::kMaxName]; okw_uptr len; okw_uptr handle; };
 
-// The working directory, 26 volumes, the root of the network's names, and
-// `/etc' (0.23.4).
-constexpr kal_uintptr kMaxPreopens = 29;
+// The working directory, 26 volumes, the root of the network's names and
+// `/etc' (0.23.4); or the grants of a start, as many as one may carry (0.24.6).
+constexpr kal_uintptr kMaxPreopens = 64;
 
 // A directory of the object manager, by its own name.
 void* open_nt_directory(const wchar_t* nt, unsigned short bytes) {
@@ -390,11 +390,18 @@ bool class_refused(long r) {
 }
 volatile long long g_stat_by_handle = 1;   // cleared where the system has not the record
 
+// When the system changed the node (openkal 0.27.4), for a caller that knows the
+// position; a volume that keeps no such time has zero there.
+void changed(kal_node_info& v, okw_i64 change_time, kal_u32 wanted) {
+    if ((wanted & KAL_INFO_CHANGED) == 0 || v.self_size < sizeof v || change_time <= 0) return;
+    v.changed_ns = to_nanoseconds(change_time);
+    v.present |= KAL_INFO_CHANGED;
+}
+
 // Writes no more of the structure than the caller says exists on its side, and
 // reports which fields it filled. The node's record in one request where the
 // system gives it, and the basic and standard records otherwise.
 int fill(void* h, kal_u32 wanted, kal_node_info* out) {
-    (void)wanted;
     okw::io_status_block s{};
     okw::file_basic_information basic{};
     okw::file_standard_information standard{};
@@ -405,6 +412,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
         const long q = okw::NtQueryInformationFile(h, &s, &st, sizeof st, file_stat_information_class);
         if (okw::ok(q)) {
             basic.last_write_time = st.last_write_time;
+            basic.change_time = st.change_time;
             basic.attributes = st.attributes;
             standard.end_of_file = st.end_of_file;
             file_id = st.file_id;
@@ -476,6 +484,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
         v.identity[1] = static_cast<kal_u64>(index.index_number);
         v.present |= KAL_INFO_IDENTITY;
     }
+    changed(v, basic.change_time, wanted);
 
     const kal_u32 n = self < sizeof v ? self : (kal_u32)sizeof v;
     put_bytes(out, &v, n);
@@ -1062,7 +1071,7 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
             if (e == kal_err_not_found || e == kal_err_not_directory) { absent = true; return kal_ok; }
             return 1;
         }
-        b.file_id = st.file_id; b.last_write_time = st.last_write_time; b.end_of_file = st.end_of_file;
+        b.file_id = st.file_id; b.last_write_time = st.last_write_time; b.change_time = st.change_time; b.end_of_file = st.end_of_file;
         b.attributes = st.attributes; b.reparse_tag = st.reparse_tag;
     }
     const bool link = (b.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
@@ -1099,6 +1108,7 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
         v.identity[1] = static_cast<kal_u64>(b.file_id);
         v.present |= KAL_INFO_IDENTITY;
     }
+    changed(v, b.change_time, wanted);
     put_bytes(out, &v, self < sizeof v ? self : static_cast<kal_u32>(sizeof v));
     return kal_ok;
 }
@@ -1596,6 +1606,7 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
                 v.identity[1] = static_cast<kal_u64>(x->file_id);
                 v.present |= KAL_INFO_IDENTITY;
             }
+            changed(v, e->change_time, wanted);
             const kal_u32 self = info->self_size;
             put_bytes(info, &v, self < sizeof v ? self : static_cast<kal_u32>(sizeof v));
         }
@@ -1768,7 +1779,24 @@ kal_uintptr kal_fs_props(kal_dir d) {
     // identity for each file that it can be opened by --- the one its listing
     // reports (0.23).
     if (a.info.attributes & okw::fs_supports_open_by_file_id) p |= KAL_FS_PROP_LIST_INFO;
+    // WHAT A FLUSH PROMISES (openkal 0.27.4): `FlushFileBuffers' writes the file and has
+    // the device empty its own memory. Stated for the system's formats by name; what
+    // another driver makes of a flush is not known.
+    static constexpr const wchar_t* lasting[] = { L"NTFS", L"ReFS", L"FAT32", L"exFAT", L"FAT" };
+    for (const wchar_t* f : lasting) {
+        unsigned long n = 0;
+        while (f[n] && n * 2 < a.info.file_system_name_length && a.info.file_system_name[n] == f[n]) ++n;
+        if (f[n] == 0 && n * 2 == a.info.file_system_name_length) p |= KAL_FS_PROP_DURABLE_FLUSH;
+    }
     return p;
+}
+
+// A DIRECTORY WHOSE CHANGES ARE KEPT APART (openkal 0.27.4, clause 7.30) is not offered:
+// this system has no union of two directories, and shares the contents of a copy only
+// on one of its formats and file by file. KAL_FS_PROP_APART is not claimed.
+int kal_fs_dir_apart(kal_dir base, kal_dir kept, kal_dir* out) {
+    if (!dir_handle(base) || !dir_handle(kept) || out == nullptr) return kal_err_invalid;
+    return kal_err_not_supported;
 }
 
 // Nodes whose content is another name (K4, 0.13).

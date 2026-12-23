@@ -8,6 +8,14 @@
 
 namespace okw {
 
+// A KEPT UNIT IS MARKED IN ITS WORD (openkal 0.27.4, clause 7.26). Every unit here is a job
+// object, which no member leaves; only one formed with KAL_SPAWN_KEEP_UNIT may be carried in
+// a message, and the object does not say how it was formed. handle.h leaves the word's top
+// byte to the interface.
+inline constexpr okw_uptr kKeptUnit = okw_uptr{1} << 56;
+inline bool kept_unit(okw_uptr w) { return (w & kKeptUnit) != 0; }
+inline okw_uptr unit_word(okw_uptr w) { return w & ~kKeptUnit; }
+
 // THE SHAPE OF A CONNECTION IS IN ITS WORD. A message shape here is a message-mode pipe (channel.cpp) and a
 // stream a socket; their releases and their listeners differ (a socket's listener is a socket, a
 // message listener the rendezvous's structure), and asking the system which one a handle is would cost
