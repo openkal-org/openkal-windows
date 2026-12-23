@@ -12,6 +12,9 @@ Newest first, as the README kept them before it was shortened; the README states
   `kal_process_job_reference` reads the name every unit's job now has. `kal_process_name` is the program's file.
 - **What a flush promises**: `KAL_FS_PROP_DURABLE_FLUSH` on NTFS, ReFS and the FAT family.
 - **When a file's entry last changed** (`kal_node_info::changed_ns`), in an enquiry and in a listing.
+- **A request to end reaches the program** (`src/process.cpp`, clause 7.31): one that took requests over
+  (`kal_process_stop_requested`) is asked by `kal_process_terminate` through a semaphore named by it, and ends as it
+  will. It was ended outright; one that took nothing over still is.
 - A start may carry 64 grants instead of 16.
 - **A message-shaped connection in a queue** (`src/channel.cpp`, `src/event.cpp`, clause 7.24): its receive, its
   send and its listener's accept, completed by the port (`KAL_EVENT_PROP_MESSAGE`, `KAL_EVENT_PROP_SEND`). Its pipes

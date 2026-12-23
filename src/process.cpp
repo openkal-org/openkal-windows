@@ -1308,9 +1308,31 @@ int kal_process_info(kal_process p, kal_u32 wanted, kal_program_info* out) {
 // The routine stores and wakes, which is all `kal_task_wait' needs on the other
 // side. Returning false lets the default handling proceed, so a program that
 // never reads the word behaves as it always did.
+//
+// WHAT ANOTHER PROGRAM ASKS ARRIVES THROUGH A NAMED SEMAPHORE (0.24.6, clause
+// 7.31). A console event reaches the programs of one console and names no
+// program; a program without a window can otherwise only be ended. A program
+// that takes requests over makes the semaphore, named by itself, and each count
+// of it is one request; `kal_process_terminate' looks for it, and ends a program
+// that has none.
 namespace {
 kal_u32 g_stop_word = 0;
-int     g_stop_armed = 0;
+long    g_stop_armed = 0;
+
+// In the session's own namespace: the program's number and the moment it
+// started, so that a number given to another program later names nothing of it.
+bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
+    FILETIME started{}, ended{}, kernel{}, user{};
+    if (!GetProcessTimes(program, &started, &ended, &kernel, &user)) return false;
+    static constexpr wchar_t prefix[] = L"Local\\openkal-stop-";
+    okw_uptr at = 0;
+    for (; prefix[at]; ++at) name[at] = prefix[at];
+    const DWORD parts[] = { number, started.dwHighDateTime, started.dwLowDateTime };
+    for (const DWORD part : parts)
+        for (int shift = 28; shift >= 0; shift -= 4) name[at++] = L"0123456789abcdef"[(part >> shift) & 15];
+    name[at] = 0;
+    return true;
+}
 
 // HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
 // the next routine, whose default is to end the program at once --- so the
@@ -1327,7 +1349,7 @@ int     g_stop_armed = 0;
 // with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
 // installing a routine does not clear, so a request its starter declined
 // stays declined.
-BOOL OKW_API stop_routine(DWORD) {
+void request_arrived() {
     // EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
     // wraps, so the word is never zero again once a request has arrived. The
     // routine runs on a context of the system's for each event, and events may
@@ -1335,14 +1357,28 @@ BOOL OKW_API stop_routine(DWORD) {
     volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
     if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
     WakeByAddressAll(&g_stop_word);
-    return TRUE;
+}
+BOOL OKW_API stop_routine(DWORD) { request_arrived(); return TRUE; }
+void OKW_API stop_asked(LPVOID, unsigned char) { request_arrived(); }
+
+// The semaphore and the wait upon it last as long as the program. Without the
+// wait there is no semaphore either: a request nobody hears is not taken.
+void hear_requests() {
+    wchar_t name[64];
+    if (!requests_of(GetCurrentProcess(), GetCurrentProcessId(), name)) return;
+    HANDLE requests = CreateSemaphoreW(nullptr, 0, 0x7fffffff, name), wait = nullptr;
+    if (requests && !RegisterWaitForSingleObject(&wait, requests, stop_asked, nullptr, INFINITE, WT_EXECUTEINWAITTHREAD_))
+        CloseHandle(requests);
 }
 }  // namespace
 
 // Armed on the first enquiry, so that adding this operation changes nothing
 // for a program that does not use it.
 const kal_u32* kal_process_stop_requested(void) {
-    if (!g_stop_armed) { g_stop_armed = 1; SetConsoleCtrlHandler(stop_routine, TRUE); }
+    if (okw::atomic::increment(&g_stop_armed) == 1) {
+        SetConsoleCtrlHandler(stop_routine, TRUE);
+        hear_requests();
+    }
     return &g_stop_word;
 }
 
@@ -1695,6 +1731,14 @@ int kal_process_terminate(kal_process p) {
     if (kind_of(p) == kind_opened) return kal_err_not_supported;
     void* h = process_of(p);
     if (!h) return kal_err_invalid;
+    // A program that takes requests over is asked and ends as it will; any other is ended.
+    wchar_t name[64];
+    if (requests_of(h, GetProcessId(h), name))
+        if (HANDLE requests = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE_, FALSE, name)) {
+            const BOOL asked = ReleaseSemaphore(requests, 1, nullptr);
+            CloseHandle(requests);
+            if (asked) return kal_ok;
+        }
     return TerminateProcess(h, 0xFFFFFFFFu) ? kal_ok : okw::translate_win32(GetLastError());
 }
 
@@ -1743,6 +1787,7 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_CPU : 0u)   // 0.24.3 (openkal 0.27.2)
   | KAL_PROCESS_PROP_BOUND_LIFETIME    // K5: a job that ends with this program
   | KAL_PROCESS_PROP_STOP_REQUESTED    // K3: the routine handles, and the word is read
+  | KAL_PROCESS_PROP_TERMINATE_ASKS    // 0.24.6 (openkal 0.27.4): through the semaphore a listening program makes
   | KAL_PROCESS_PROP_OPEN_ID
   | KAL_PROCESS_PROP_ONE_STRING     // 0.17.1: a program here receives one string
   | KAL_PROCESS_PROP_NULL_STREAMS    // 0.22: `NUL' at a position

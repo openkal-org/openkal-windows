@@ -364,6 +364,13 @@ OKW_IMPORT BOOL   OKW_API FlushFileBuffers(HANDLE);
 // signal. src/net.cpp and src/datagram.cpp say why the socket is overlapped at
 // all.
 OKW_IMPORT HANDLE OKW_API CreateEventW(SECURITY_ATTRIBUTES*, BOOL, BOOL, LPCWSTR);
+// The requests to end that other programs make of this one, counted: src/process.cpp.
+constexpr DWORD SEMAPHORE_MODIFY_STATE_ = 0x0002;
+constexpr ULONG WT_EXECUTEINWAITTHREAD_ = 0x00000004;
+OKW_IMPORT HANDLE OKW_API CreateSemaphoreW(SECURITY_ATTRIBUTES*, LONG, LONG, LPCWSTR);
+OKW_IMPORT HANDLE OKW_API OpenSemaphoreW(DWORD, BOOL, LPCWSTR);
+OKW_IMPORT BOOL   OKW_API ReleaseSemaphore(HANDLE, LONG, LONG*);
+OKW_IMPORT BOOL   OKW_API RegisterWaitForSingleObject(HANDLE*, HANDLE, void (OKW_API*)(LPVOID, unsigned char), LPVOID, ULONG, ULONG);
 OKW_IMPORT BOOL   OKW_API GetOverlappedResult(HANDLE, OVERLAPPED*, DWORD*, BOOL);
 OKW_IMPORT BOOL   OKW_API CancelIoEx(HANDLE, OVERLAPPED*);
 OKW_IMPORT BOOL   OKW_API SetFilePointerEx(HANDLE, LARGE_INTEGER, LARGE_INTEGER*, DWORD);
