@@ -390,6 +390,31 @@ bool class_refused(long r) {
 }
 volatile long long g_stat_by_handle = 1;   // cleared where the system has not the record
 
+// WHAT A REPARSE POINT IS (0.24.6). A link is a node whose content is a name this system goes
+// on to: a symbolic link, a junction, the two `kal_fs_link_read' reads. Another belongs to a
+// filter --- a file a cloud service keeps, one stored compressed, a program's alias --- and is the
+// file or the directory its attributes say. One that no open reaches is neither: a local socket's
+// name, the nodes of the Linux subsystem.
+int kind_of(unsigned long attributes, unsigned long tag) {
+    if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        switch (tag) {
+            case IO_REPARSE_TAG_SYMLINK:
+            case IO_REPARSE_TAG_MOUNT_POINT: return kal_node_link;
+            case 0x80000023u:                                       // a local socket
+            case 0x80000024u: case 0x80000025u: case 0x80000026u:   // the subsystem's pipe and devices
+            case 0xA000001Du: return kal_node_other;                // and its link
+            default: break;
+        }
+    return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? kal_node_directory : kal_node_file;
+}
+
+unsigned long tag_of(void* h) {
+    struct { unsigned long attributes, tag; } about{};
+    okw::io_status_block s{};
+    return okw::ok(okw::NtQueryInformationFile(h, &s, &about, sizeof about, okw::file_attribute_tag_information_class))
+         ? about.tag : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK);
+}
+
 // When the system changed the node (openkal 0.27.4), for a caller that knows the
 // position; a volume that keeps no such time has zero there.
 void changed(kal_node_info& v, okw_i64 change_time, kal_u32 wanted) {
@@ -406,6 +431,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
     okw::file_basic_information basic{};
     okw::file_standard_information standard{};
     okw_i64 file_id = 0;
+    unsigned long tag = 0;
     bool stat = false;
     if (okw::atomic::load(&g_stat_by_handle)) {
         file_stat_information st{};
@@ -416,6 +442,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
             basic.attributes = st.attributes;
             standard.end_of_file = st.end_of_file;
             file_id = st.file_id;
+            tag = st.reparse_tag;
             stat = true;
         } else if (q == static_cast<long>(0xC0000003) || q == okw::status_not_implemented) {
             okw::atomic::store(&g_stat_by_handle, 0);
@@ -428,6 +455,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
         r = okw::NtQueryInformationFile(h, &s, &standard, sizeof standard,
                                         okw::file_standard_information_class);
         if (!okw::ok(r)) return okw::translate_nt(r);
+        if (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) tag = tag_of(h);
     }
 
     const kal_u32 self = out->self_size;
@@ -437,9 +465,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
                   | KAL_INFO_WRITABLE;
     v.size        = static_cast<kal_u64>(standard.end_of_file);
     v.modified_ns = to_nanoseconds(basic.last_write_time);
-    v.kind = (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? kal_node_link
-           : (basic.attributes & FILE_ATTRIBUTE_DIRECTORY)     ? kal_node_directory
-                                                               : kal_node_file;
+    v.kind = kind_of(basic.attributes, tag);
     v.writable = (basic.attributes & FILE_ATTRIBUTE_READONLY) ? 0 : 1;
 
     // THE IDENTITY IS TWO WORDS BECAUSE ONE IS NOT ENOUGH, AND THIS
@@ -1074,8 +1100,8 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
         b.file_id = st.file_id; b.last_write_time = st.last_write_time; b.change_time = st.change_time; b.end_of_file = st.end_of_file;
         b.attributes = st.attributes; b.reparse_tag = st.reparse_tag;
     }
-    const bool link = (b.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-    if (link && !(flags & KAL_FS_NO_RESOLVE)) return 1;
+    const int kind = kind_of(b.attributes, b.reparse_tag);
+    if (kind == kal_node_link && !(flags & KAL_FS_NO_RESOLVE)) return 1;
     // The volume's serial number, where the record did not give it.
     bool one_component = true;
     for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') one_component = false;
@@ -1101,7 +1127,7 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
     v.present     = KAL_INFO_KIND | KAL_INFO_SIZE | KAL_INFO_MODIFIED | KAL_INFO_WRITABLE;
     v.size        = static_cast<kal_u64>(b.end_of_file);
     v.modified_ns = to_nanoseconds(b.last_write_time);
-    v.kind = link ? kal_node_link : (b.attributes & FILE_ATTRIBUTE_DIRECTORY) ? kal_node_directory : kal_node_file;
+    v.kind = kind;
     v.writable = (b.attributes & FILE_ATTRIBUTE_READONLY) ? 0 : 1;
     if (have_serial && b.file_id != 0 && (wanted & KAL_INFO_IDENTITY)) {
         v.identity[0] = serial;
@@ -1143,8 +1169,12 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     // itself is opened and reported.
     const unsigned long options = okw::file_open_for_backup_intent
         | ((flags & KAL_FS_NO_RESOLVE) ? okw::file_open_reparse_point : 0u);
-    const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES,
-                                 okw::file_open, options, &h);
+    long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES,
+                           okw::file_open, options, &h);
+    // One that no open reaches is described all the same, opened as itself; where a link led to it
+    // that is the link, and what the name refers to is neither a file nor a directory.
+    const bool unreached = r == okw::status_reparse_tag_not_handled;
+    if (unreached) r = open_relative(root, name, len, FILE_READ_ATTRIBUTES, okw::file_open, options | okw::file_open_reparse_point, &h);
     if (!okw::ok(r)) {
         // Clause 7.7: a name that does not exist is an answer, not a failure. A
         // caller that asks what a name refers to has been answered when told
@@ -1164,6 +1194,7 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     if (learn) learn_volume(volume_by_name, h);
     const int e = fill(h, wanted, out);
     okw::NtClose(h);
+    if (e == kal_ok && unreached && out->kind == kal_node_link) out->kind = kal_node_other;
     return e;
 }
 
@@ -1584,9 +1615,8 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
 
         const okw_uptr n = okw::narrow(wname, chars, s->reported, sizeof s->reported);
         put_name(s->reported, n, name_out, name_cap, name_len);
-        const int k = (e->file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? kal_node_link
-                    : (e->file_attributes & FILE_ATTRIBUTE_DIRECTORY)     ? kal_node_directory
-                                                                          : kal_node_file;
+        // A reparse point's record has its tag where another's has the size of its extended attributes.
+        const int k = kind_of(e->file_attributes, full ? x->ea_size : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK));
         if (kind) *kind = k;
         if (info) {
             // What the record carries, of the entry itself: a link is described

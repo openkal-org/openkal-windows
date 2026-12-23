@@ -243,6 +243,7 @@ enum : int {
     file_rename_replace_if_exists    = 0x1,
     file_rename_posix_semantics      = 0x2,
     file_link_information_class      = 11,   // the rename record's layout (0.25)
+    file_attribute_tag_information_class = 35,
     file_id_full_directory_information_class = 38,
 };
 
@@ -347,6 +348,7 @@ inline constexpr long status_buffer_overflow = static_cast<long>(0x80000005ul);
 // whose call answers this cannot be performed here, and a word claiming it would
 // be describing the interface rather than the environment.
 inline constexpr long status_not_implemented = static_cast<long>(0xC0000002ul);
+inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000279ul);   // no open reaches the node
 
 // --- translation -------------------------------------------------------------
 //

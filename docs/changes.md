@@ -28,7 +28,14 @@ Corrected: a directory with fewer rights keeps them when it is sent in a message
 A rename between two volumes is `kal_err_not_supported`; it was reported as a failure of the device. A rename
 replaces a file that is open, where the volume removes one at once (`KAL_FS_PROP_REMOVE_OPEN`); it was refused. A send upon a
 message-shaped connection no longer waits for a receive another context waits in upon the same end: the system
-performs one transfer at a time upon a pipe opened synchronously.
+performs one transfer at a time upon a pipe opened synchronously. An operation submitted to a queue while the other
+direction's is outstanding is accepted: the system replaces no association of a handle with a transfer upon it, and
+the refusal was reported as an argument that is not valid. One submitted upon a source whose handle has the value of
+one released a moment before is the new source's; it was `kal_err_again` until the old one's completion was handed
+back. A reparse point is a link where it holds a name --- a symbolic link, a junction --- and otherwise the file or
+directory its attributes say; a local socket's name and the nodes of the Linux subsystem are `kal_node_other`. Every
+one was a link, and an enquiry about a socket's name failed with `kal_err_io`. A message-shaped listener that had no
+room for its next instance makes one at the next accept; it accepted nothing more.
 
 ## What 0.24.5 corrects
 

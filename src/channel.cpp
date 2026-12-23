@@ -438,7 +438,7 @@ int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_l
 int okw_channel_accept(kal_listener lh, kal_conn* out) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
     if (l == nullptr || out == nullptr) return kal_err_invalid;
-    if (l->waiting == nullptr) return kal_err_io;        // the next instance could not be made
+    if (okw_channel_ready(lh) == nullptr) return kal_err_io;
     transfers one(l->waiting);
     if (one.event == nullptr) return kal_err_no_memory;
     if (const DWORD e = one.outcome(ConnectNamedPipe(l->waiting, one.next())); e != 0 && !okw_channel_connected(e))
@@ -455,13 +455,22 @@ void* okw_channel_waiting(kal_listener lh) {
     return l == nullptr ? nullptr : l->waiting;
 }
 
+// The instance the next connector takes, made here where there was no room for it when the last one was taken.
+void* okw_channel_ready(kal_listener lh) {
+    auto* l = reinterpret_cast<listener_state*>(lh.h);
+    if (l == nullptr) return nullptr;
+    if (l->waiting == nullptr) l->waiting = instance(l->name, false);
+    if (l->waiting == INVALID_HANDLE_VALUE) l->waiting = nullptr;
+    return l->waiting;
+}
+
 int okw_channel_accepted(kal_listener lh, kal_conn* out) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
     HANDLE accepted = l->waiting;
     // The next, before this one is handed over: while it is made, a connector
     // finds the pipe busy and waits rather than finding no pipe.
-    l->waiting = instance(l->name, false);
-    if (l->waiting == INVALID_HANDLE_VALUE) l->waiting = nullptr;
+    l->waiting = nullptr;
+    okw_channel_ready(lh);
     *out = kal_conn{ okw::pack(accepted) };
     if (out->h == 0) {
         CloseHandle(accepted);

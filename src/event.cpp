@@ -9,7 +9,9 @@
 // WHAT IS SUBMITTED UPON. A pipe kal_process_pipe made (overlapped, src/process.cpp) and a socket
 // (every socket here is overlapped, src/net.cpp) are associated with the queue's port at the
 // submission, replacing any earlier association (FileReplaceCompletionInformation), so a stream
-// moves between queues as its operations do. A file's transfer is performed at submission, which
+// moves between queues as its operations do. The system replaces none while a transfer upon the
+// handle is outstanding, so an operation in the other direction finds the one there is, which is
+// the same queue's. A file's transfer is performed at submission, which
 // a disk transfer is in every environment. A console and a pipe another program opened
 // synchronously are refused with kal_err_not_supported, and the program reads them another way
 // (clause 7.24, item 5).
@@ -25,6 +27,10 @@
 // handle's release) is still waited for, and completes with kal_err_closed when it was cancelled
 // before it was done. A program's end, whose wait can be cancelled outright, completes at the
 // cancel; a packet that still arrives for it is recognised by its sequence and dropped.
+//
+// A RELEASED SOURCE'S RECORD NAMES NOTHING ANY MORE. The system gives a handle's value to the next
+// one it opens, which is another source while the record of the one released still waits for its
+// packet: such a record is not looked at by its handle (`released').
 #include "win.h"
 #include "endpoint.h"
 #include "internal.h"
@@ -91,6 +97,7 @@ struct op {
     HANDLE        wait;           // an end's wait packet
     unsigned long long seq;       // an end's, as its packet carries it
     bool          cancelled;      // cancelled or its source released: an aborted result is kal_err_closed
+    bool          released;       // its source is: `h' may be another's by now
     bool          detached;       // handed back already; a packet that arrives is dropped
     unsigned char address[2 * (sizeof(ksockaddr_storage) + 16)];
 };
@@ -104,7 +111,7 @@ struct queue {
     long long    waiting;
     op**         ops;             // every record not yet released
     kal_uintptr  ops_n, ops_cap;
-    HANDLE*      joined;          // the handles associated with the port, where it cannot be replaced
+    HANDLE*      joined;          // the handles whose association was last this queue's
     kal_uintptr  joined_n, joined_cap;
     done*        ready;
     kal_uintptr  ready_n, ready_cap;
@@ -160,6 +167,7 @@ op* make_op(op_kind kind, kal_u64 tag, HANDLE h, kal_uintptr word) {
     o->wait = nullptr;
     o->seq = 0;
     o->cancelled = false;
+    o->released = false;
     o->detached = false;
     return o;
 }
@@ -192,24 +200,27 @@ bool asynchronous(HANDLE h) {
     return (mode & kSynchronous) == 0;
 }
 
+void leave(queue* q, HANDLE h) {
+    for (kal_uintptr i = 0; i < q->joined_n; ++i)
+        if (q->joined[i] == h) { q->joined[i] = q->joined[--q->joined_n]; return; }
+}
+
 // THE HANDLE'S PORT IS THE QUEUE'S. A handle never associated is associated (CreateIoCompletionPort);
 // one associated before --- with another queue's port, or with this one --- has its association
 // replaced (FileReplaceCompletionInformation, Windows 8.1), which replaces an association and does
-// not make one. Where the system cannot replace one, a handle stays with the first queue it was
-// submitted to, which remembers it until it is released (okw::event_forget). Caller holds the lock.
+// not make one. The system replaces none while a transfer upon the handle is outstanding
+// (STATUS_UNSUCCESSFUL), one of this queue's or one a call of another context waits for, and none
+// before 8.1: the handle is then with the queue that took it last, which remembers it until it is
+// released (okw::event_forget) or another takes it (`elsewhere'). Caller holds the lock.
 bool associate(queue* q, HANDLE h) {
-    if (CreateIoCompletionPort(h, q->port, kKeyTransfer, 0) != nullptr) {
-        if (grow(q->joined, q->joined_n, q->joined_cap, q->joined_n + 1)) q->joined[q->joined_n++] = h;
-        return true;
-    }
     okw::io_status_block io{};
     completion_information info{ q->port, reinterpret_cast<void*>(kKeyTransfer) };
-    const long r = okw::NtSetInformationFile(h, &io, &info, sizeof info, kFileReplaceCompletionInformation);
-    if (r >= 0) return true;
-    if (r != static_cast<long>(0xC0000003u) /* STATUS_INVALID_INFO_CLASS */
-        && r != static_cast<long>(0xC0000002u) /* STATUS_NOT_IMPLEMENTED */) return false;
-    for (kal_uintptr i = 0; i < q->joined_n; ++i) if (q->joined[i] == h) return true;
-    return false;
+    bool here = false;
+    for (kal_uintptr i = 0; i < q->joined_n && !here; ++i) here = q->joined[i] == h;
+    if ((here || CreateIoCompletionPort(h, q->port, kKeyTransfer, 0) == nullptr)
+        && okw::NtSetInformationFile(h, &io, &info, sizeof info, kFileReplaceCompletionInformation) < 0) return here;
+    if (!here && grow(q->joined, q->joined_n, q->joined_cap, q->joined_n + 1)) q->joined[q->joined_n++] = h;
+    return true;
 }
 
 // What a transfer's status says, as the operation of the same name answers.
@@ -258,6 +269,7 @@ void arrived(queue* q, op* o) {
     const kal_uintptr bytes = static_cast<kal_uintptr>(o->ov.InternalHigh);
     kal_intptr result = transferred(*o, status, bytes);
     kal_uintptr word = 0, count = 0;
+    if (o->kind == op_kind::accept && result >= 0 && o->released) result = -kal_err_closed;   // what it took goes with the listener
     if (o->kind == op_kind::accept && result >= 0) {
         auto* n = okw::net_or_null();
         const SOCKET listening = static_cast<SOCKET>(reinterpret_cast<kal_uintptr>(o->h));
@@ -305,7 +317,7 @@ void cancel(queue* q, op* o) {
 bool busy(queue* q, HANDLE h, op_kind kind) {
     for (kal_uintptr i = 0; i < q->ops_n; ++i) {
         const op* p = q->ops[i];
-        if (p->detached || p->h != h) continue;
+        if (p->detached || p->released || p->h != h) continue;
         if (kind == op_kind::exit ? p->kind == op_kind::exit : (p->kind != op_kind::exit && reads(p->kind) == reads(kind)))
             return true;
     }
@@ -314,15 +326,18 @@ bool busy(queue* q, HANDLE h, op_kind kind) {
 
 // AN OPERATION UPON THE SAME SOURCE IN ANOTHER QUEUE. A handle's packets go to the one port it is
 // associated with, so a stream has transfers outstanding in one queue at a time: moving it to
-// another while one is outstanding would send that one's packet where nothing waits for it. The
-// caller holds g_lock and not the queue's.
+// another while one is outstanding would send that one's packet where nothing waits for it. One
+// that has none leaves the queue it was in. The caller holds g_lock and not the queue's.
 bool elsewhere(queue* q, HANDLE h) {
     for (queue* other = g_queues; other; other = other->next) {
         if (other == q) continue;
         AcquireSRWLockExclusive(&other->lock);
         bool found = false;
-        for (kal_uintptr i = 0; i < other->ops_n && !found; ++i)
-            found = other->ops[i]->kind != op_kind::exit && other->ops[i]->h == h;
+        for (kal_uintptr i = 0; i < other->ops_n && !found; ++i) {
+            const op* p = other->ops[i];
+            found = p->kind != op_kind::exit && !p->released && p->h == h;
+        }
+        if (!found) leave(other, h);
         ReleaseSRWLockExclusive(&other->lock);
         if (found) return true;
     }
@@ -372,9 +387,7 @@ int place(queue* q, op* o) {
     ReleaseSRWLockExclusive(&g_lock);
     if (moved) { free_op(o); return kal_err_again; }
     AcquireSRWLockExclusive(&q->lock);
-    const int e = busy(q, o->h, o->kind) ? kal_err_again
-                : !associate(q, o->h)    ? okw::translate_win32(GetLastError())
-                                         : enlist(q, o);
+    const int e = busy(q, o->h, o->kind) || !associate(q, o->h) ? kal_err_again : enlist(q, o);
     if (e == kal_ok) return kal_ok;
     ReleaseSRWLockExclusive(&q->lock);
     free_op(o);
@@ -457,14 +470,13 @@ void event_forget(void* h, kal_uintptr process_word) {
             if (i >= q->ops_n) continue;
             op* o = q->ops[i];
             const bool match = process_word ? (o->kind == op_kind::exit && o->word == process_word)
-                                            : (o->kind != op_kind::exit && o->h == h);
+                                            : (o->kind != op_kind::exit && !o->released && o->h == h);
             if (!match) continue;
+            o->released = true;
             cancel(q, o);
             any = true;
         }
-        if (h)
-            for (kal_uintptr i = 0; i < q->joined_n; ++i)
-                if (q->joined[i] == h) { q->joined[i] = q->joined[--q->joined_n]; break; }
+        if (h) leave(q, h);
         ReleaseSRWLockExclusive(&q->lock);
         if (any) ring(q);
     }
@@ -493,7 +505,7 @@ void event_close(kal_event qh) {
             if (wait_calls* w = waits()) w->cancel(o->wait, 1);
             continue;
         }
-        CancelIoEx(o->h, &o->ov);
+        if (!o->released) CancelIoEx(o->h, &o->ov);
         ++pending;
     }
     while (pending) {
@@ -587,10 +599,10 @@ int kal_event_send(kal_event q, kal_conn c, const kal_message* m, kal_u64 tag) {
 
 int kal_event_accept(kal_event qh, kal_listener l, kal_u64 tag) {
     if (okw::message_conn(l.h)) {
-        // The instance the next connector takes; none is left where the system had no room to make one.
         const kal_listener message{ okw::conn_word(l.h) };
-        if (message.h != 0 && okw_channel_waiting(message) == nullptr) return kal_err_io;
-        return submit_message(qh, op_kind::accept, static_cast<HANDLE>(okw_channel_waiting(message)), l.h, nullptr, tag);
+        void* const next = okw_channel_ready(message);
+        if (message.h != 0 && next == nullptr) return kal_err_io;   // the system has no room for one
+        return submit_message(qh, op_kind::accept, static_cast<HANDLE>(next), l.h, nullptr, tag);
     }
     queue* q = of(qh);
     if (!q) return kal_err_invalid;
