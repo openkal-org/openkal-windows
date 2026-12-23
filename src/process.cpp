@@ -179,7 +179,7 @@ okw_uptr given_name(HANDLE dir, wchar_t* out) {
 SRWLOCK_ g_starting{};
 
 // The granted directories and the records of recorded ones (0.23).
-constexpr kal_uintptr kMaxGrants = 16;
+constexpr kal_uintptr kMaxGrants = 64;
 
 struct inheritance {
     HANDLE handle[3]{};
@@ -484,6 +484,40 @@ DWORD OKW_API watch(LPVOID) {
     }
 }
 
+// A UNIT IS A NAMED JOB (0.24.6, openkal 0.27.4), so that whoever holds it can make the
+// reference by which another program observes it (clause 7.18): the name is in the
+// session's own namespace, `Local\openkal-unit-' and thirty-two random digits.
+constexpr char kUnitPrefix[] = "Local\\openkal-unit-";
+constexpr okw_uptr kUnitDigits = 32;
+
+// Writes the name both ways, and answers a kal_err value.
+int name_a_unit(char (&narrow)[96], wchar_t (&wide)[96]) {
+    unsigned char random[kUnitDigits / 2]{};
+    if (const int rc = kal_random_fill(random, sizeof random); rc != kal_ok) return rc;
+    okw_uptr at = 0;
+    for (; kUnitPrefix[at]; ++at) narrow[at] = kUnitPrefix[at];
+    for (const unsigned char byte : random) {
+        narrow[at++] = "0123456789abcdef"[byte >> 4];
+        narrow[at++] = "0123456789abcdef"[byte & 15];
+    }
+    narrow[at] = 0;
+    for (okw_uptr i = 0; i <= at; ++i) wide[i] = static_cast<unsigned char>(narrow[i]);
+    return kal_ok;
+}
+int make_unit(HANDLE& job, char (&narrow)[96]) {
+    wchar_t wide[96];
+    if (const int rc = name_a_unit(narrow, wide); rc != kal_ok) return rc;
+    SetLastError(0);
+    job = CreateJobObjectW(nullptr, wide);
+    if (!job) return okw::translate_win32(GetLastError());
+    if (GetLastError() != 183 /* ERROR_ALREADY_EXISTS */) return kal_ok;
+    CloseHandle(job);
+    job = nullptr;
+    return kal_err_again;
+}
+// The system's handle of a unit's word, or null.
+inline HANDLE unit_of(kal_job j) { return static_cast<HANDLE>(okw::unpack(okw::unit_word(j.h))); }
+
 // Whether `process' ended because a limited job it belongs to reached its limit.
 bool ended_by_limit(HANDLE process) {
     bool limit = false;
@@ -501,9 +535,109 @@ bool ended_by_limit(HANDLE process) {
     return limit;
 }
 
-}  // namespace
+// --- the programs of a unit, listed and frozen (0.24.6, openkal 0.27.4) ----------
 
-namespace {
+// The identifiers the job lists, asked again with more room while there are more.
+struct member_list {
+    alignas(8) unsigned char own[sizeof(JOB_PROCESS_LIST_) + 63 * 8];
+    unsigned char* at = own;
+    kal_uintptr    bytes = sizeof own;
+
+    member_list() = default;
+    member_list(const member_list&) = delete;
+    ~member_list() { if (at != own) kal_free(at, bytes, 8); }
+    const JOB_PROCESS_LIST_& head() const { return *reinterpret_cast<const JOB_PROCESS_LIST_*>(at); }
+    kal_uintptr count() const { return head().NumberOfProcessIdsInList; }
+    kal_u64     id(kal_uintptr i) const { return reinterpret_cast<const unsigned long long*>(at + 8)[i]; }
+
+    int read(HANDLE job) {
+        for (;;) {
+            if (QueryInformationJobObject(job, JobObjectBasicProcessIdList_, at, static_cast<DWORD>(bytes), nullptr)) return kal_ok;
+            const DWORD e = GetLastError();
+            if (e != ERROR_MORE_DATA_) return okw::translate_win32(e);
+            const kal_uintptr more = 8 + 8 * (static_cast<kal_uintptr>(head().NumberOfAssignedProcesses) + 64);
+            const kal_uintptr next = more > bytes ? more : 2 * bytes;
+            void* m = kal_alloc(next, 8);
+            if (!m) return kal_err_no_memory;
+            if (at != own) kal_free(at, bytes, 8);
+            at = static_cast<unsigned char*>(m);
+            bytes = next;
+        }
+    }
+};
+
+// JOBOBJECT_FREEZE_INFORMATION, a class the system's headers reserve (18): the first word
+// says which of its fields is meant.
+struct JOB_FREEZE_ { DWORD Operations; unsigned char Freeze, Swap, Reserved[2]; DWORD HighEdgeFilter, LowEdgeFilter; };
+static_assert(sizeof(JOB_FREEZE_) == 16, "JOBOBJECT_FREEZE_INFORMATION");
+bool set_frozen(HANDLE job, bool on) {
+    JOB_FREEZE_ f{ 1u, static_cast<unsigned char>(on ? 1 : 0), 0, {}, 0, 0 }, now{};
+    if (SetInformationJobObject(job, 18, &f, sizeof f)) return true;
+    // The system refuses what is so already, whoever made it so (measured: ERROR_INVALID_PARAMETER).
+    const DWORD why = GetLastError();
+    const bool so = QueryInformationJobObject(job, 18, &now, sizeof now, nullptr) && (now.Freeze != 0) == on;
+    SetLastError(why);
+    return so;
+}
+// Whether the environment does it, asked of a job without a program.
+bool freezes() {
+    static volatile long long answer = -1;   // -1 not asked
+    long long k = okw::atomic::load(&answer);
+    if (k < 0) {
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        k = job && set_frozen(job, true) && set_frozen(job, false) ? 1 : 0;
+        if (job) CloseHandle(job);
+        okw::atomic::store(&answer, k);
+    }
+    return k == 1;
+}
+
+// The system's record of its programs and their threads (NtQuerySystemInformation,
+// SystemProcessInformation), as far as it is read here: a program's threads follow its
+// record.
+struct SYSTEM_PROCESS_ {
+    DWORD NextEntryOffset, NumberOfThreads;
+    unsigned char before[0x50 - 8];
+    unsigned long long UniqueProcessId;
+    unsigned char after[0x100 - 0x58];
+};
+struct SYSTEM_THREAD_ { unsigned char before[0x44]; DWORD ThreadState, WaitReason, pad; };
+static_assert(sizeof(SYSTEM_PROCESS_) == 0x100 && sizeof(SYSTEM_THREAD_) == 0x50, "SYSTEM_PROCESS_INFORMATION");
+using query_system_fn = long (OKW_API*)(int, void*, unsigned long, unsigned long*);
+
+// Whether every thread of every program of the job waits. A frozen one that waits for
+// something else than to be thawed is stopped before it takes a step.
+bool none_runs(HANDLE job) {
+    const auto query = reinterpret_cast<query_system_fn>(okw::system_function(L"ntdll.dll", "NtQuerySystemInformation"));
+    member_list members;
+    if (!query || members.read(job) != kal_ok) return true;
+    if (members.count() == 0) return true;
+    unsigned long bytes = 512 * 1024, needed = 0;
+    unsigned char* all = nullptr;
+    long r = static_cast<long>(0xC0000004);   // STATUS_INFO_LENGTH_MISMATCH
+    for (int i = 0; i < 8 && r == static_cast<long>(0xC0000004); ++i) {
+        if (all) kal_free(all, bytes, 8);
+        if (needed + 65536 > bytes) bytes = needed + 65536;
+        all = static_cast<unsigned char*>(kal_alloc(bytes, 8));
+        if (!all) return true;
+        r = query(5, all, bytes, &needed);
+    }
+    bool runs = false;
+    if (okw::ok(r)) for (const unsigned char* at = all;;) {
+        const auto& p = *reinterpret_cast<const SYSTEM_PROCESS_*>(at);
+        bool member = false;
+        for (kal_uintptr i = 0; i < members.count() && !member; ++i) member = members.id(i) == p.UniqueProcessId;
+        const auto* t = reinterpret_cast<const SYSTEM_THREAD_*>(at + sizeof p);
+        for (DWORD i = 0; member && i < p.NumberOfThreads; ++i)
+            // Waiting, or ended.
+            if (t[i].ThreadState != 5 && t[i].ThreadState != 4) runs = true;
+        if (p.NextEntryOffset == 0) break;
+        at += p.NextEntryOffset;
+    }
+    kal_free(all, bytes, 8);
+    return !runs;
+}
+
 }  // namespace
 
 namespace okw {
@@ -806,8 +940,13 @@ int kal_process_spawn(const kal_spawn* how,
     // directories only by changing who may reach them for everyone (a
     // security descriptor of each file), which a start does not get to do.
     if ((how->flags & ~(KAL_SPAWN_BOUND_LIFETIME | KAL_SPAWN_ONE_STRING | nulls | preferences
-                        | KAL_SPAWN_FOREGROUND | KAL_SPAWN_NO_TERMINAL)) != 0)
+                        | KAL_SPAWN_FOREGROUND | KAL_SPAWN_NO_TERMINAL | KAL_SPAWN_KEEP_UNIT)) != 0)
         return kal_err_not_supported;
+    // A UNIT THAT KEEPS ITS PROGRAMS (0.27.4, clause 7.26) is every unit here: a job is left
+    // by none of its members. The flag forms one, and what it adds is that a message may
+    // carry it.
+    const bool keep = (how->flags & KAL_SPAWN_KEEP_UNIT) != 0;
+    if (keep && (how->job == nullptr || how->job->h != 0)) return kal_err_invalid;
     // THE TERMINAL'S FOREGROUND AND NONE AT ALL (0.26.3, clauses 7.20 and 7.21).
     // A console has no foreground group: a unit given the foreground may use it
     // already, so the flag asks for nothing here but its unit. Without a
@@ -861,11 +1000,11 @@ int kal_process_spawn(const kal_spawn* how,
     bool   unit_is_new = false;
     if (how->job) {
         if (how->job->h != 0) {
-            unit = okw::unpack(how->job->h);
+            unit = unit_of(*how->job);
             if (!unit) return kal_err_invalid;
         } else {
-            unit = CreateJobObjectW(nullptr, nullptr);
-            if (!unit) return okw::translate_win32(GetLastError());
+            char named[96];
+            if (const int rc = make_unit(unit, named); rc != kal_ok) return rc;
             unit_is_new = true;
         }
     }
@@ -1078,7 +1217,7 @@ int kal_process_spawn(const kal_spawn* how,
     CloseHandle(info.hThread);
 
     // The caller's word, written only now, and only for a unit this start made.
-    if (unit_is_new) { how->job->h = okw::pack(unit); ug.own = false; }
+    if (unit_is_new) { how->job->h = okw::pack(unit) | (keep ? okw::kKeptUnit : 0u); ug.own = false; }
 
     *out = record ? kal_process{ with_kind(reinterpret_cast<okw_uptr>(record), kind_bound) }
                   : kal_process{ okw::pack(info.hProcess) };
@@ -1169,9 +1308,31 @@ int kal_process_info(kal_process p, kal_u32 wanted, kal_program_info* out) {
 // The routine stores and wakes, which is all `kal_task_wait' needs on the other
 // side. Returning false lets the default handling proceed, so a program that
 // never reads the word behaves as it always did.
+//
+// WHAT ANOTHER PROGRAM ASKS ARRIVES THROUGH A NAMED SEMAPHORE (0.24.6, clause
+// 7.31). A console event reaches the programs of one console and names no
+// program; a program without a window can otherwise only be ended. A program
+// that takes requests over makes the semaphore, named by itself, and each count
+// of it is one request; `kal_process_terminate' looks for it, and ends a program
+// that has none.
 namespace {
 kal_u32 g_stop_word = 0;
-int     g_stop_armed = 0;
+long    g_stop_armed = 0;
+
+// In the session's own namespace: the program's number and the moment it
+// started, so that a number given to another program later names nothing of it.
+bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
+    FILETIME started{}, ended{}, kernel{}, user{};
+    if (!GetProcessTimes(program, &started, &ended, &kernel, &user)) return false;
+    static constexpr wchar_t prefix[] = L"Local\\openkal-stop-";
+    okw_uptr at = 0;
+    for (; prefix[at]; ++at) name[at] = prefix[at];
+    const DWORD parts[] = { number, started.dwHighDateTime, started.dwLowDateTime };
+    for (const DWORD part : parts)
+        for (int shift = 28; shift >= 0; shift -= 4) name[at++] = L"0123456789abcdef"[(part >> shift) & 15];
+    name[at] = 0;
+    return true;
+}
 
 // HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
 // the next routine, whose default is to end the program at once --- so the
@@ -1188,7 +1349,7 @@ int     g_stop_armed = 0;
 // with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
 // installing a routine does not clear, so a request its starter declined
 // stays declined.
-BOOL OKW_API stop_routine(DWORD) {
+void request_arrived() {
     // EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
     // wraps, so the word is never zero again once a request has arrived. The
     // routine runs on a context of the system's for each event, and events may
@@ -1196,14 +1357,28 @@ BOOL OKW_API stop_routine(DWORD) {
     volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
     if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
     WakeByAddressAll(&g_stop_word);
-    return TRUE;
+}
+BOOL OKW_API stop_routine(DWORD) { request_arrived(); return TRUE; }
+void OKW_API stop_asked(LPVOID, unsigned char) { request_arrived(); }
+
+// The semaphore and the wait upon it last as long as the program. Without the
+// wait there is no semaphore either: a request nobody hears is not taken.
+void hear_requests() {
+    wchar_t name[64];
+    if (!requests_of(GetCurrentProcess(), GetCurrentProcessId(), name)) return;
+    HANDLE requests = CreateSemaphoreW(nullptr, 0, 0x7fffffff, name), wait = nullptr;
+    if (requests && !RegisterWaitForSingleObject(&wait, requests, stop_asked, nullptr, INFINITE, WT_EXECUTEINWAITTHREAD_))
+        CloseHandle(requests);
 }
 }  // namespace
 
 // Armed on the first enquiry, so that adding this operation changes nothing
 // for a program that does not use it.
 const kal_u32* kal_process_stop_requested(void) {
-    if (!g_stop_armed) { g_stop_armed = 1; SetConsoleCtrlHandler(stop_routine, TRUE); }
+    if (okw::atomic::increment(&g_stop_armed) == 1) {
+        SetConsoleCtrlHandler(stop_routine, TRUE);
+        hear_requests();
+    }
     return &g_stop_word;
 }
 
@@ -1234,11 +1409,11 @@ int kal_process_job_enter(kal_job* j) {
     HANDLE unit = nullptr;
     bool made = false;
     if (j->h != 0) {
-        unit = okw::unpack(j->h);
+        unit = unit_of(*j);
         if (!unit) return kal_err_invalid;
     } else {
-        unit = CreateJobObjectW(nullptr, nullptr);
-        if (!unit) return okw::translate_win32(GetLastError());
+        char named[96];
+        if (const int rc = make_unit(unit, named); rc != kal_ok) return rc;
         made = true;
     }
     if (!AssignProcessToJobObject(unit, GetCurrentProcess())) {
@@ -1253,7 +1428,7 @@ int kal_process_job_enter(kal_job* j) {
 // Every program in the unit. A job ends its members as one, which is the whole
 // reason this environment's job object is the right thing to build a unit from.
 int kal_process_job_terminate(kal_job j) {
-    HANDLE h = okw::unpack(j.h);
+    HANDLE h = unit_of(j);
     if (!h) return kal_err_invalid;
     // The number a terminating call supplies here (`kal_process_terminate'
     // uses it too), so that `kal_process_wait' reports the members as ended
@@ -1265,19 +1440,73 @@ int kal_process_job_terminate(kal_job j) {
 // RELEASES AND DOES NOT END. The limit that would have ended the members on
 // the last close is deliberately not set --- see the note above kal_process_spawn.
 void okw_job_close(kal_job j) {
-    HANDLE h = okw::unpack(j.h);
+    HANDLE h = unit_of(j);
     if (!h) return;
     AcquireSRWLockExclusive(&g_limited_lock);
     for (auto& r : g_limited) if (r.job == h) r = limited{};
     ReleaseSRWLockExclusive(&g_limited_lock);
-    okw::retire(j.h); CloseHandle(h);
+    okw::retire(okw::unit_word(j.h)); CloseHandle(h);
+}
+
+// THE PROGRAMS OF A UNIT (0.24.6, openkal 0.27.4, clause 7.26), those of the units its members made
+// for themselves among them: a job made by a member is within it.
+int kal_process_job_members(kal_job j, kal_u64* ids, kal_uintptr capacity, kal_uintptr* count) {
+    HANDLE h = unit_of(j);
+    if (!h || count == nullptr || (capacity != 0 && ids == nullptr)) return kal_err_invalid;
+    member_list list;
+    if (const int rc = list.read(h); rc != kal_ok) return rc;
+    for (kal_uintptr i = 0; i < list.count() && i < capacity; ++i) ids[i] = list.id(i);
+    *count = list.count();
+    return kal_ok;
+}
+
+// A UNIT IS PAUSED BY THE SYSTEM (0.24.6): a job is frozen as a whole, what is started into it
+// afterwards included, and thawed as a whole. It is the operation by which this system suspends its
+// own applications, so it is one act and leaves nothing to count: a job is frozen or it is
+// not, whoever asked. The system stops each thread as it leaves the kernel; that all have is
+// read from their states.
+int kal_process_job_pause(kal_job j) {
+    if (!freezes()) return kal_err_not_supported;
+    HANDLE h = unit_of(j);
+    BOOL own = FALSE;
+    if (!h || !IsProcessInJob(GetCurrentProcess(), h, &own) || own) return kal_err_invalid;
+    if (!set_frozen(h, true)) return okw::translate_win32(GetLastError());
+    for (int round = 0; round < 5000; ++round) {
+        if (none_runs(h)) return kal_ok;
+        if (round < 20) SwitchToThread(); else Sleep(2);
+    }
+    // One is held in the kernel, on a device that does not answer: it stops the moment
+    // it is let go, and the caller may ask again.
+    return kal_err_again;
+}
+int kal_process_job_resume(kal_job j) {
+    if (!freezes()) return kal_err_not_supported;
+    HANDLE h = unit_of(j);
+    if (!h) return kal_err_invalid;
+    return set_frozen(h, false) ? kal_ok : okw::translate_win32(GetLastError());
+}
+
+// THE NAME OF A PROGRAM'S FILE, without the directory it is in.
+kal_intptr kal_process_name(kal_process p, char* out, kal_uintptr cap) {
+    void* h = process_of(p);
+    if (!h) return -kal_err_invalid;
+    if (kind_of(p) != kind_self && WaitForSingleObject(h, 0) == 0 /* WAIT_OBJECT_0 */) return -kal_err_not_found;
+    wchar_t file[1024];
+    DWORD n = sizeof file / sizeof file[0];
+    if (!QueryFullProcessImageNameW(h, 0, file, &n)) return -okw::translate_win32(GetLastError());
+    DWORD last = n;
+    while (last > 0 && file[last - 1] != L'\\') --last;
+    char name[1024];
+    const okw_uptr length = okw::narrow(file + last, n - last, name, sizeof name, false);
+    for (okw_uptr i = 0; out != nullptr && i < length && i < cap; ++i) out[i] = name[i];
+    return static_cast<kal_intptr>(length);
 }
 
 // WHAT A UNIT USES (openkal 0.20): the job's own counts.
 int kal_process_job_usage(kal_job j, kal_job_usage* out) {
     if (!keeps_job_memory()) return kal_err_not_supported;
     if (out == nullptr || out->self_size < 8) return kal_err_invalid;
-    HANDLE h = okw::unpack(j.h);
+    HANDLE h = unit_of(j);
     if (!h) return kal_err_invalid;
     JOB_ACCOUNTING_ a{};
     JOB_VIOLATION_ v{};
@@ -1303,7 +1532,7 @@ int kal_process_job_usage(kal_job j, kal_job_usage* out) {
 int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
     if (kind != KAL_JOB_LIMIT_MEMORY && kind != KAL_JOB_LIMIT_PROCESSOR) return kal_err_invalid;
     if (!keeps_job_memory()) return kal_err_not_supported;
-    HANDLE h = okw::unpack(j.h);
+    HANDLE h = unit_of(j);
     if (!h) return kal_err_invalid;
     JOB_LIMITS limits{};
     if (!QueryInformationJobObject(h, JobObjectExtendedLimitInformation_, &limits, sizeof limits, nullptr))
@@ -1502,6 +1731,14 @@ int kal_process_terminate(kal_process p) {
     if (kind_of(p) == kind_opened) return kal_err_not_supported;
     void* h = process_of(p);
     if (!h) return kal_err_invalid;
+    // A program that takes requests over is asked and ends as it will; any other is ended.
+    wchar_t name[64];
+    if (requests_of(h, GetProcessId(h), name))
+        if (HANDLE requests = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE_, FALSE, name)) {
+            const BOOL asked = ReleaseSemaphore(requests, 1, nullptr);
+            CloseHandle(requests);
+            if (asked) return kal_ok;
+        }
     return TerminateProcess(h, 0xFFFFFFFFu) ? kal_ok : okw::translate_win32(GetLastError());
 }
 
@@ -1550,12 +1787,15 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_CPU : 0u)   // 0.24.3 (openkal 0.27.2)
   | KAL_PROCESS_PROP_BOUND_LIFETIME    // K5: a job that ends with this program
   | KAL_PROCESS_PROP_STOP_REQUESTED    // K3: the routine handles, and the word is read
+  | KAL_PROCESS_PROP_TERMINATE_ASKS    // 0.24.6 (openkal 0.27.4): through the semaphore a listening program makes
   | KAL_PROCESS_PROP_OPEN_ID
   | KAL_PROCESS_PROP_ONE_STRING     // 0.17.1: a program here receives one string
   | KAL_PROCESS_PROP_NULL_STREAMS    // 0.22: `NUL' at a position
   | KAL_PROCESS_PROP_FOREGROUND      // 0.26.3: a console has no foreground to give
   | KAL_PROCESS_PROP_NO_TERMINAL     // 0.26.3: detached from the console
   | KAL_PROCESS_PROP_UNIT_HELD       // 0.26.3: a job is never left (no breakaway is allowed)
+  | KAL_PROCESS_PROP_KEEP_UNIT | KAL_PROCESS_PROP_JOB_MEMBERS   // 0.24.6 (openkal 0.27.4)
+  | (freezes() ? KAL_PROCESS_PROP_JOB_PAUSE : 0u)
   | KAL_PROCESS_PROP_GRANT_DIR; }    // 0.23: a grant is an inherited handle
 
 }
@@ -1627,6 +1867,30 @@ bool unit_parse(const char* p, kal_uintptr n, unit_identity& u) {
     }
     return u.name[at + 32] == 0;
 }
+void unit_write(unit_reference::writer& w, const unit_identity& u) {
+    w.text("W2;"); w.number(u.owner); w.next(); w.number(u.birth); w.next(); w.text(u.name);
+    w.next(); w.number(u.boot); w.next(); w.number(u.session);
+}
+// The name of a job as `make_unit' gave it, from the object itself: the last part of the
+// path the object manager keeps (NtQueryObject, ObjectNameInformation).
+using query_object_fn = long (OKW_API*)(HANDLE, int, void*, unsigned long, unsigned long*);
+bool unit_named(HANDLE job, char (&name)[96]) {
+    const auto query = reinterpret_cast<query_object_fn>(okw::system_function(L"ntdll.dll", "NtQueryObject"));
+    struct { okw::unicode_string name; wchar_t text[256]; } answer{};
+    unsigned long used = 0;
+    if (!query || !okw::ok(query(job, 1, &answer, sizeof answer, &used)) || answer.name.buffer == nullptr) return false;
+    constexpr okw_uptr skipped = sizeof "Local\\" - 1, prefix = sizeof kUnitPrefix - 1;
+    const okw_uptr length = answer.name.length / 2u, wanted = prefix - skipped + kUnitDigits;
+    if (length < wanted) return false;
+    const wchar_t* last = answer.name.buffer + (length - wanted);
+    for (okw_uptr i = 0; i < prefix; ++i) name[i] = kUnitPrefix[i];
+    for (okw_uptr i = 0; i < wanted; ++i) {
+        if (last[i] > 0x7e || (skipped + i < prefix && last[i] != static_cast<unsigned char>(kUnitPrefix[skipped + i]))) return false;
+        name[skipped + i] = static_cast<char>(last[i]);
+    }
+    name[prefix + kUnitDigits] = 0;
+    return true;
+}
 HANDLE unit_open(const unit_identity& u) {
     wchar_t name[96]{};
     for (kal_uintptr i = 0; u.name[i]; ++i) name[i] = static_cast<unsigned char>(u.name[i]);
@@ -1646,23 +1910,26 @@ int kal_process_job_create(kal_job* out, char* reference, kal_uintptr capacity, 
     unit_identity u; u.owner = GetCurrentProcessId();
     if (!unit_birth(u.birth) || !unit_session(u.session)) return kal_err_not_supported;
     u.boot = unit_boot();
-    unsigned char random[16]{};
-    const int random_rc = kal_random_fill(random,sizeof random); if (random_rc != kal_ok) return random_rc;
-    static const char prefix[] = "Local\\openkal-unit-", hex[] = "0123456789abcdef";
-    kal_uintptr at = 0;
-    for (; at < sizeof prefix - 1; ++at) u.name[at] = prefix[at];
-    for (unsigned i = 0; i < 16; ++i) { u.name[at++] = hex[random[i] >> 4]; u.name[at++] = hex[random[i] & 15]; }
-    wchar_t name[96]{}; for (kal_uintptr i = 0; i < at; ++i) name[i] = u.name[i];
-    SetLastError(0); HANDLE job = CreateJobObjectW(nullptr,name);
-    if (!job) return okw::translate_win32(GetLastError());
-    if (GetLastError() == 183 /* ERROR_ALREADY_EXISTS */) { CloseHandle(job); return kal_err_again; }
-    unit_reference::writer w; w.text("W2;"); w.number(u.owner); w.next(); w.number(u.birth); w.next(); w.text(u.name);
-    w.next(); w.number(u.boot); w.next(); w.number(u.session);
+    HANDLE job = nullptr;
+    if (const int rc = make_unit(job, u.name); rc != kal_ok) return rc;
+    unit_reference::writer w; unit_write(w,u);
     if (!w.valid) { CloseHandle(job); return kal_err_no_space; }
     if (!AssignProcessToJobObject(job,GetCurrentProcess())) { const auto error = GetLastError(); CloseHandle(job); return okw::translate_win32(error); }
     const auto packed = okw::pack(job);
     if (!packed) { CloseHandle(job); return kal_err_no_memory; }
     out->h = packed; return unit_reference::copy(w,reference,capacity,used);
+}
+// THE REFERENCE OF A UNIT HELD FROM OUTSIDE (0.24.6, openkal 0.27.4). It names the holder as its
+// maker: only a member that made its own unit retires one (`kal_process_job_retire').
+int kal_process_job_reference(kal_job job, char* reference, kal_uintptr capacity, kal_uintptr* used) {
+    HANDLE held = unit_of(job);
+    if (!reference || !used || !held) return kal_err_invalid;
+    unit_identity u; u.owner = GetCurrentProcessId();
+    if (!observable_units() || !unit_birth(u.birth) || !unit_session(u.session) || !unit_named(held,u.name)) return kal_err_not_supported;
+    u.boot = unit_boot();
+    unit_reference::writer w; unit_write(w,u);
+    if (!w.valid) return kal_err_not_supported;
+    return unit_reference::copy(w,reference,capacity,used);
 }
 int kal_process_job_open(const char* reference, kal_uintptr length, kal_job* out) {
     if (!out) return kal_err_invalid;
@@ -1691,7 +1958,7 @@ int kal_process_job_open(const char* reference, kal_uintptr length, kal_job* out
 int kal_process_job_observe(kal_job job, const char* reference, kal_uintptr length, kal_u32* state) {
     if (!state) return kal_err_invalid; *state = KAL_JOB_UNKNOWN;
     unit_identity u; if (!unit_parse(reference,length,u)) return kal_err_invalid;
-    HANDLE original = okw::unpack(job.h); if (!original) return kal_err_invalid;
+    HANDLE original = unit_of(job); if (!original) return kal_err_invalid;
     if (unit_earlier_boot(u)) { *state = KAL_JOB_EMPTY; return kal_ok; }
     if (!unit_matches(original,u)) return kal_ok;
     JOB_ACCOUNTING_ usage{};
@@ -1705,7 +1972,7 @@ int kal_process_job_retire(kal_job job, const char* reference, kal_uintptr lengt
     unit_identity u; if (!unit_parse(reference,length,u)) return kal_err_invalid;
     kal_u64 birth = 0;
     if (u.owner != GetCurrentProcessId() || !unit_birth(birth) || birth != u.birth) return kal_err_permission;
-    HANDLE original = okw::unpack(job.h); if (!original) return kal_err_invalid;
+    HANDLE original = unit_of(job); if (!original) return kal_err_invalid;
     if (!unit_matches(original,u)) return kal_ok;
     if (!continuation || !continuation->id || continuation->id > 0xffffffffu || !continuation->started_ns) return kal_ok;
     DWORD caller_session = 0, destination_session = 0;

@@ -68,9 +68,9 @@ kal_duration to_nanoseconds(okw_i64 ticks) {
 // operations later as "no such file".
 struct preopen { char name[okw::kMaxName]; okw_uptr len; okw_uptr handle; };
 
-// The working directory, 26 volumes, the root of the network's names, and
-// `/etc' (0.23.4).
-constexpr kal_uintptr kMaxPreopens = 29;
+// The working directory, 26 volumes, the root of the network's names and
+// `/etc' (0.23.4); or the grants of a start, as many as one may carry (0.24.6).
+constexpr kal_uintptr kMaxPreopens = 64;
 
 // A directory of the object manager, by its own name.
 void* open_nt_directory(const wchar_t* nt, unsigned short bytes) {
@@ -390,24 +390,59 @@ bool class_refused(long r) {
 }
 volatile long long g_stat_by_handle = 1;   // cleared where the system has not the record
 
+// WHAT A REPARSE POINT IS (0.24.6). A link is a node whose content is a name this system goes
+// on to: a symbolic link, a junction, the two `kal_fs_link_read' reads. Another belongs to a
+// filter --- a file a cloud service keeps, one stored compressed, a program's alias --- and is the
+// file or the directory its attributes say. One that no open reaches is neither: a local socket's
+// name, the nodes of the Linux subsystem.
+int kind_of(unsigned long attributes, unsigned long tag) {
+    if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        switch (tag) {
+            case IO_REPARSE_TAG_SYMLINK:
+            case IO_REPARSE_TAG_MOUNT_POINT: return kal_node_link;
+            case 0x80000023u:                                       // a local socket
+            case 0x80000024u: case 0x80000025u: case 0x80000026u:   // the subsystem's pipe and devices
+            case 0xA000001Du: return kal_node_other;                // and its link
+            default: break;
+        }
+    return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? kal_node_directory : kal_node_file;
+}
+
+unsigned long tag_of(void* h) {
+    struct { unsigned long attributes, tag; } about{};
+    okw::io_status_block s{};
+    return okw::ok(okw::NtQueryInformationFile(h, &s, &about, sizeof about, okw::file_attribute_tag_information_class))
+         ? about.tag : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK);
+}
+
+// When the system changed the node (openkal 0.27.4), for a caller that knows the
+// position; a volume that keeps no such time has zero there.
+void changed(kal_node_info& v, okw_i64 change_time, kal_u32 wanted) {
+    if ((wanted & KAL_INFO_CHANGED) == 0 || v.self_size < sizeof v || change_time <= 0) return;
+    v.changed_ns = to_nanoseconds(change_time);
+    v.present |= KAL_INFO_CHANGED;
+}
+
 // Writes no more of the structure than the caller says exists on its side, and
 // reports which fields it filled. The node's record in one request where the
 // system gives it, and the basic and standard records otherwise.
 int fill(void* h, kal_u32 wanted, kal_node_info* out) {
-    (void)wanted;
     okw::io_status_block s{};
     okw::file_basic_information basic{};
     okw::file_standard_information standard{};
     okw_i64 file_id = 0;
+    unsigned long tag = 0;
     bool stat = false;
     if (okw::atomic::load(&g_stat_by_handle)) {
         file_stat_information st{};
         const long q = okw::NtQueryInformationFile(h, &s, &st, sizeof st, file_stat_information_class);
         if (okw::ok(q)) {
             basic.last_write_time = st.last_write_time;
+            basic.change_time = st.change_time;
             basic.attributes = st.attributes;
             standard.end_of_file = st.end_of_file;
             file_id = st.file_id;
+            tag = st.reparse_tag;
             stat = true;
         } else if (q == static_cast<long>(0xC0000003) || q == okw::status_not_implemented) {
             okw::atomic::store(&g_stat_by_handle, 0);
@@ -420,6 +455,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
         r = okw::NtQueryInformationFile(h, &s, &standard, sizeof standard,
                                         okw::file_standard_information_class);
         if (!okw::ok(r)) return okw::translate_nt(r);
+        if (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) tag = tag_of(h);
     }
 
     const kal_u32 self = out->self_size;
@@ -429,9 +465,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
                   | KAL_INFO_WRITABLE;
     v.size        = static_cast<kal_u64>(standard.end_of_file);
     v.modified_ns = to_nanoseconds(basic.last_write_time);
-    v.kind = (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? kal_node_link
-           : (basic.attributes & FILE_ATTRIBUTE_DIRECTORY)     ? kal_node_directory
-                                                               : kal_node_file;
+    v.kind = kind_of(basic.attributes, tag);
     v.writable = (basic.attributes & FILE_ATTRIBUTE_READONLY) ? 0 : 1;
 
     // THE IDENTITY IS TWO WORDS BECAUSE ONE IS NOT ENOUGH, AND THIS
@@ -476,6 +510,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
         v.identity[1] = static_cast<kal_u64>(index.index_number);
         v.present |= KAL_INFO_IDENTITY;
     }
+    changed(v, basic.change_time, wanted);
 
     const kal_u32 n = self < sizeof v ? self : (kal_u32)sizeof v;
     put_bytes(out, &v, n);
@@ -1062,11 +1097,11 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
             if (e == kal_err_not_found || e == kal_err_not_directory) { absent = true; return kal_ok; }
             return 1;
         }
-        b.file_id = st.file_id; b.last_write_time = st.last_write_time; b.end_of_file = st.end_of_file;
+        b.file_id = st.file_id; b.last_write_time = st.last_write_time; b.change_time = st.change_time; b.end_of_file = st.end_of_file;
         b.attributes = st.attributes; b.reparse_tag = st.reparse_tag;
     }
-    const bool link = (b.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-    if (link && !(flags & KAL_FS_NO_RESOLVE)) return 1;
+    const int kind = kind_of(b.attributes, b.reparse_tag);
+    if (kind == kal_node_link && !(flags & KAL_FS_NO_RESOLVE)) return 1;
     // The volume's serial number, where the record did not give it.
     bool one_component = true;
     for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') one_component = false;
@@ -1092,13 +1127,14 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
     v.present     = KAL_INFO_KIND | KAL_INFO_SIZE | KAL_INFO_MODIFIED | KAL_INFO_WRITABLE;
     v.size        = static_cast<kal_u64>(b.end_of_file);
     v.modified_ns = to_nanoseconds(b.last_write_time);
-    v.kind = link ? kal_node_link : (b.attributes & FILE_ATTRIBUTE_DIRECTORY) ? kal_node_directory : kal_node_file;
+    v.kind = kind;
     v.writable = (b.attributes & FILE_ATTRIBUTE_READONLY) ? 0 : 1;
     if (have_serial && b.file_id != 0 && (wanted & KAL_INFO_IDENTITY)) {
         v.identity[0] = serial;
         v.identity[1] = static_cast<kal_u64>(b.file_id);
         v.present |= KAL_INFO_IDENTITY;
     }
+    changed(v, b.change_time, wanted);
     put_bytes(out, &v, self < sizeof v ? self : static_cast<kal_u32>(sizeof v));
     return kal_ok;
 }
@@ -1133,8 +1169,12 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     // itself is opened and reported.
     const unsigned long options = okw::file_open_for_backup_intent
         | ((flags & KAL_FS_NO_RESOLVE) ? okw::file_open_reparse_point : 0u);
-    const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES,
-                                 okw::file_open, options, &h);
+    long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES,
+                           okw::file_open, options, &h);
+    // One that no open reaches is described all the same, opened as itself; where a link led to it
+    // that is the link, and what the name refers to is neither a file nor a directory.
+    const bool unreached = r == okw::status_reparse_tag_not_handled;
+    if (unreached) r = open_relative(root, name, len, FILE_READ_ATTRIBUTES, okw::file_open, options | okw::file_open_reparse_point, &h);
     if (!okw::ok(r)) {
         // Clause 7.7: a name that does not exist is an answer, not a failure. A
         // caller that asks what a name refers to has been answered when told
@@ -1154,6 +1194,7 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     if (learn) learn_volume(volume_by_name, h);
     const int e = fill(h, wanted, out);
     okw::NtClose(h);
+    if (e == kal_ok && unreached && out->kind == kal_node_link) out->kind = kal_node_other;
     return e;
 }
 
@@ -1309,6 +1350,31 @@ int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
     return kal_ok;
 }
 
+// WHETHER A FILE MAY BE WRITTEN IS NO PART OF WHETHER ITS NAME IS REMOVED OR
+// GIVEN TO ANOTHER (0.24.6): the name is the directory's, as on the other two
+// systems. This one refuses both for a file recorded as only to be read, unless
+// it is told to pass over that; a volume or a system that does not know the
+// flag refuses it, and the record is then taken back first. Measured: git writes
+// its objects so, and no program above this one could remove a repository.
+static bool made_writable(void* root, const char* name, kal_uintptr len) {
+    void* h = nullptr;
+    if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
+                               okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h)))
+        return false;
+    okw::file_basic_information basic{};
+    okw::io_status_block s{};
+    bool changed = false;
+    if (okw::ok(okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class))
+        && (basic.attributes & FILE_ATTRIBUTE_READONLY) != 0) {
+        okw::file_basic_information without{};    // a time of zero is left as it is
+        without.attributes = basic.attributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
+        if (without.attributes == 0) without.attributes = FILE_ATTRIBUTE_NORMAL;
+        changed = okw::ok(okw::NtSetInformationFile(h, &s, &without, sizeof without, okw::file_basic_information_class));
+    }
+    okw::NtClose(h);
+    return changed;
+}
+
 int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     void* root = dir_handle(base);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
@@ -1334,19 +1400,23 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     // record asks for them here; a volume or a system without the class answers
     // with a refusal of the class, and the default disposition is then set,
     // which is what `kal_fs_props' reports for that volume.
-    okw::io_status_block s{};
-    okw::file_disposition_information_ex ex{ okw::file_disposition_delete
-                                             | okw::file_disposition_posix_semantics };
-    long d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex,
-                                       okw::file_disposition_information_ex_class);
-    constexpr long invalid_info_class = static_cast<long>(0xC0000003);
-    constexpr long invalid_parameter  = static_cast<long>(0xC000000D);
-    constexpr long not_supported      = static_cast<long>(0xC00000BB);
-    if (d == invalid_info_class || d == invalid_parameter || d == not_supported) {
-        okw::file_disposition_information info{ 1 };
-        d = okw::NtSetInformationFile(h, &s, &info, sizeof info,
-                                      okw::file_disposition_information_class);
-    }
+    const auto dispose = [&] {
+        okw::io_status_block s{};
+        okw::file_disposition_information_ex ex{ okw::file_disposition_delete | okw::file_disposition_posix_semantics
+                                                 | okw::file_disposition_ignore_readonly };
+        long d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex, okw::file_disposition_information_ex_class);
+        if (class_refused(d)) {
+            ex.flags &= ~okw::file_disposition_ignore_readonly;
+            d = okw::NtSetInformationFile(h, &s, &ex, sizeof ex, okw::file_disposition_information_ex_class);
+        }
+        if (class_refused(d)) {
+            okw::file_disposition_information info{ 1 };
+            d = okw::NtSetInformationFile(h, &s, &info, sizeof info, okw::file_disposition_information_class);
+        }
+        return d;
+    };
+    long d = dispose();
+    if (d == static_cast<long>(0xC0000121) /* STATUS_CANNOT_DELETE */ && made_writable(root, name, len)) d = dispose();
     okw::NtClose(h);
     if (!okw::ok(d)) return okw::translate_nt(d);
     wrote(root, name, len);
@@ -1381,16 +1451,35 @@ static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
     // A RENAME THAT DOES NOT REPLACE (0.17) is the same record with this one
     // field clear: the object manager refuses with a name collision and changes
     // nothing, on every format that renames at all.
-    info->replace_if_exists = replace ? 1 : 0;
+    //
+    // THE FILE REPLACED MAY BE OPEN (0.24.6, clause 7.14): the extended class
+    // asks for the semantics a removal asks for above, and the plain one
+    // refuses such a file. A volume without the class is given the plain one.
+    info->flags = okw::file_rename_posix_semantics
+                | (replace ? okw::file_rename_replace_if_exists | okw::file_rename_ignore_readonly : 0u);
     info->root_directory = target_root;
     info->file_name_length = w.string.length;
     for (unsigned i = 0; i < w.string.length / 2; ++i) info->file_name[i] = w.buffer[i];
 
     okw::io_status_block s{};
-    const long n = okw::NtSetInformationFile(
-        h, &s, info, static_cast<unsigned long>(sizeof(okw::file_rename_information)
-                                                + w.string.length),
-        okw::file_rename_information_class);
+    const auto bytes = static_cast<unsigned long>(sizeof(okw::file_rename_information) + w.string.length);
+    const auto rename = [&](unsigned long flags) {
+        info->flags = flags;
+        long r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
+        if (class_refused(r) && (flags & okw::file_rename_ignore_readonly) != 0) {
+            info->flags = flags & ~static_cast<unsigned long>(okw::file_rename_ignore_readonly);
+            r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_ex_class);
+        }
+        if (class_refused(r)) {
+            info->flags = 0;
+            info->replace_if_exists = replace ? 1 : 0;
+            r = okw::NtSetInformationFile(h, &s, info, bytes, okw::file_rename_information_class);
+        }
+        return r;
+    };
+    const unsigned long flags = info->flags;
+    long n = rename(flags);
+    if (replace && n == static_cast<long>(0xC0000022) /* STATUS_ACCESS_DENIED */ && made_writable(target_root, b, blen)) n = rename(flags);
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (!replace && n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */)
@@ -1443,7 +1532,7 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
     auto* info = static_cast<okw::file_rename_information*>(
         kal_alloc(storage_bytes, alignof(okw::file_rename_information)));
     if (!info) { okw::NtClose(h); return kal_err_no_memory; }
-    info->replace_if_exists = 0;
+    info->flags = 0;
     info->root_directory = target_root;
     info->file_name_length = w.string.length;
     for (unsigned i = 0; i < w.string.length / 2; ++i) info->file_name[i] = w.buffer[i];
@@ -1456,7 +1545,6 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */) return kal_err_exists;
-    if (n == static_cast<long>(0xC00000D4) /* STATUS_NOT_SAME_DEVICE */) return kal_err_not_supported;
     if (!okw::ok(n)) return okw::translate_nt(n);
     wrote(target_root, b, blen);
     return kal_ok;
@@ -1571,9 +1659,8 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
 
         const okw_uptr n = okw::narrow(wname, chars, s->reported, sizeof s->reported);
         put_name(s->reported, n, name_out, name_cap, name_len);
-        const int k = (e->file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) ? kal_node_link
-                    : (e->file_attributes & FILE_ATTRIBUTE_DIRECTORY)     ? kal_node_directory
-                                                                          : kal_node_file;
+        // A reparse point's record has its tag where another's has the size of its extended attributes.
+        const int k = kind_of(e->file_attributes, full ? x->ea_size : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK));
         if (kind) *kind = k;
         if (info) {
             // What the record carries, of the entry itself: a link is described
@@ -1596,6 +1683,7 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
                 v.identity[1] = static_cast<kal_u64>(x->file_id);
                 v.present |= KAL_INFO_IDENTITY;
             }
+            changed(v, e->change_time, wanted);
             const kal_u32 self = info->self_size;
             put_bytes(info, &v, self < sizeof v ? self : static_cast<kal_u32>(sizeof v));
         }
@@ -1768,7 +1856,24 @@ kal_uintptr kal_fs_props(kal_dir d) {
     // identity for each file that it can be opened by --- the one its listing
     // reports (0.23).
     if (a.info.attributes & okw::fs_supports_open_by_file_id) p |= KAL_FS_PROP_LIST_INFO;
+    // WHAT A FLUSH PROMISES (openkal 0.27.4): `FlushFileBuffers' writes the file and has
+    // the device empty its own memory. Stated for the system's formats by name; what
+    // another driver makes of a flush is not known.
+    static constexpr const wchar_t* lasting[] = { L"NTFS", L"ReFS", L"FAT32", L"exFAT", L"FAT" };
+    for (const wchar_t* f : lasting) {
+        unsigned long n = 0;
+        while (f[n] && n * 2 < a.info.file_system_name_length && a.info.file_system_name[n] == f[n]) ++n;
+        if (f[n] == 0 && n * 2 == a.info.file_system_name_length) p |= KAL_FS_PROP_DURABLE_FLUSH;
+    }
     return p;
+}
+
+// A DIRECTORY WHOSE CHANGES ARE KEPT APART (openkal 0.27.4, clause 7.30) is not offered:
+// this system has no union of two directories, and shares the contents of a copy only
+// on one of its formats and file by file. KAL_FS_PROP_APART is not claimed.
+int kal_fs_dir_apart(kal_dir base, kal_dir kept, kal_dir* out) {
+    if (!dir_handle(base) || !dir_handle(kept) || out == nullptr) return kal_err_invalid;
+    return kal_err_not_supported;
 }
 
 // Nodes whose content is another name (K4, 0.13).
@@ -1878,7 +1983,7 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
 
     const okw_uptr dn = final_name(root, w->dir, okw::kMaxName);
     if (dn == 0) return okw::translate_win32(GetLastError());
-    okw::wide_name wn(name, len), wt(target, target_len);
+    okw::wide_name wn(name, len), wt(target, target_len, false);
     if (!wn.ok || !wt.ok) return kal_err_invalid;
     const okw_uptr nn = wn.string.length / 2, tn = wt.string.length / 2;
     if (dn + 1 + nn + 1 >= okw::kMaxName || tn + 1 >= okw::kMaxName) return kal_err_invalid;

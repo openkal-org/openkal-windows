@@ -8,6 +8,14 @@
 
 namespace okw {
 
+// A KEPT UNIT IS MARKED IN ITS WORD (openkal 0.27.4, clause 7.26). Every unit here is a job
+// object, which no member leaves; only one formed with KAL_SPAWN_KEEP_UNIT may be carried in
+// a message, and the object does not say how it was formed. handle.h leaves the word's top
+// byte to the interface.
+inline constexpr okw_uptr kKeptUnit = okw_uptr{1} << 56;
+inline bool kept_unit(okw_uptr w) { return (w & kKeptUnit) != 0; }
+inline okw_uptr unit_word(okw_uptr w) { return w & ~kKeptUnit; }
+
 // THE SHAPE OF A CONNECTION IS IN ITS WORD. A message shape here is a message-mode pipe (channel.cpp) and a
 // stream a socket; their releases and their listeners differ (a socket's listener is a socket, a
 // message listener the rendezvous's structure), and asking the system which one a handle is would cost
@@ -57,12 +65,26 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
                         kal_handle* handles, kal_uintptr slots, kal_uintptr* count);
 void okw_channel_close(kal_conn c);
 void okw_channel_listener_close(kal_listener l);
+// For the queue (event.cpp), whose transfers the system completes: a message as its pipe takes it; the instance
+// a listener waits on, and the same made where there is none; what an accept upon it answers where a connector
+// was there before, and the connection that instance has become.
+struct okw_outgoing { unsigned char* bytes; kal_u32 len; };
+int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out);
+void okw_channel_discard(okw_outgoing* out, bool sent);
+void* okw_channel_waiting(kal_listener l);
+void* okw_channel_ready(kal_listener l);
+bool okw_channel_connected(okw_u32 error);
+int okw_channel_accepted(kal_listener l, kal_conn* out);
 kal_stream okw_channel_stream(kal_conn c);
 int okw_channel_limits(kal_uintptr* bytes, kal_uintptr* handles);
 int okw_channel_adopt(kal_stream s, kal_conn* out);
 int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_listener* out);
 int okw_channel_accept(kal_listener l, kal_conn* out);
 int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_conn* out);
+
+// handle.cpp: kal_close of a handle no queue can hold an operation upon, as one just received is; a queue
+// performs a receive with its lock held (event.cpp)
+void okw_release(kal_handle h);
 
 // Each interface's properties (kal_props).
 kal_uintptr okw_random_props(void);

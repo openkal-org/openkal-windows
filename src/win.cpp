@@ -55,6 +55,7 @@ int translate_win32(unsigned long e) {
         case ERROR_USER_MAPPED_FILE:        return kal_err_permission;
         case ERROR_CALL_NOT_IMPLEMENTED:
         case ERROR_NOT_SUPPORTED:
+        case ERROR_NOT_SAME_DEVICE:         // which only a copy reaches
         case ERROR_INVALID_FUNCTION:        return kal_err_not_supported;
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
@@ -98,7 +99,7 @@ int translate_win32(unsigned long e) {
 // because the mapping between the two encodings is this environment's own
 // definition of its names and an implementation that invented a second one
 // would be reconstructing the namespace rather than crossing it.
-wide_name::wide_name(const char* utf8, okw_uptr len) : ok(false) {
+wide_name::wide_name(const char* utf8, okw_uptr len, bool looked_up) : ok(false) {
     string.buffer = buffer;
     string.length = 0;
     string.maximum = 0;
@@ -110,8 +111,9 @@ wide_name::wide_name(const char* utf8, okw_uptr len) : ok(false) {
     // child so called, and reports that the argument is invalid. What it does
     // accept is an empty name beside the directory's own handle, which denotes
     // exactly the same thing --- so the translation is here, where every other
-    // difference between the two spellings of a name already is.
-    if (len == 1 && utf8 != nullptr && utf8[0] == '.') len = 0;
+    // difference between the two spellings of a name already is. Only of a name
+    // that is looked up: a link whose content is empty is refused by the system.
+    if (looked_up && len == 1 && utf8 != nullptr && utf8[0] == '.') len = 0;
     if (len == 0) { buffer[0] = 0; ok = true; return; }
     // One byte of the caller's encoding never becomes more than one unit of
     // this environment's: a character outside the basic plane costs four bytes

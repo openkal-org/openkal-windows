@@ -154,19 +154,23 @@ struct file_standard_information {
 struct file_position_information { okw_i64 current_byte_offset; };
 struct file_end_of_file_information { okw_i64 end_of_file; };
 struct file_disposition_information { unsigned char delete_file; };
-// The record of the extended class: a flags word, of which these two are used.
+// The record of the extended class: a flags word, of which these are used.
 // POSIX semantics removes the name when the call returns, although another
 // handle holds the file open (Windows 10 1709, on a volume that reports
-// fs_supports_posix_unlink_rename).
+// fs_supports_posix_unlink_rename). The last does so for a file recorded as
+// only to be read (Windows 10 1809).
 struct file_disposition_information_ex { unsigned long flags; };
 enum : unsigned long {
     file_disposition_delete          = 0x00000001u,
     file_disposition_posix_semantics = 0x00000002u,
+    file_disposition_ignore_readonly = 0x00000010u,
 };
 
 struct file_rename_information {
-    unsigned char replace_if_exists;
-    unsigned char pad[7];
+    union {
+        unsigned char replace_if_exists;
+        unsigned long flags;               // of the extended class: file_rename_*
+    };
     void*         root_directory;
     unsigned long file_name_length;
     wchar_t       file_name[1];
@@ -237,7 +241,12 @@ enum : int {
     file_disposition_information_ex_class = 64,
     file_end_of_file_information_class = 20,
     file_rename_information_class    = 10,
+    file_rename_information_ex_class = 65,
+    file_rename_replace_if_exists    = 0x1,
+    file_rename_posix_semantics      = 0x2,
+    file_rename_ignore_readonly      = 0x40,   // of the file replaced (Windows 10 1809)
     file_link_information_class      = 11,   // the rename record's layout (0.25)
+    file_attribute_tag_information_class = 35,
     file_id_full_directory_information_class = 38,
 };
 
@@ -342,6 +351,7 @@ inline constexpr long status_buffer_overflow = static_cast<long>(0x80000005ul);
 // whose call answers this cannot be performed here, and a word claiming it would
 // be describing the interface rather than the environment.
 inline constexpr long status_not_implemented = static_cast<long>(0xC0000002ul);
+inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000279ul);   // no open reaches the node
 
 // --- translation -------------------------------------------------------------
 //
@@ -364,7 +374,8 @@ struct wide_name {
     wchar_t buffer[kMaxName];
     unicode_string string;
     bool ok;
-    wide_name(const char* utf8, okw_uptr len);
+    // `looked_up': the name is opened or made. A link's content is not: it is written as given.
+    wide_name(const char* utf8, okw_uptr len, bool looked_up = true);
 };
 
 // The reverse, for reporting a name this environment produced.

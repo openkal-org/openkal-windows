@@ -275,6 +275,7 @@ enum : DWORD {
     ERROR_MORE_DATA             = 234,
     ERROR_FILE_NOT_FOUND        = 2,
     ERROR_PATH_NOT_FOUND        = 3,
+    ERROR_NOT_SAME_DEVICE       = 17,
     ERROR_NO_MORE_FILES         = 18,
     ERROR_FILE_EXISTS           = 80,
     ERROR_ALREADY_EXISTS        = 183,
@@ -363,6 +364,13 @@ OKW_IMPORT BOOL   OKW_API FlushFileBuffers(HANDLE);
 // signal. src/net.cpp and src/datagram.cpp say why the socket is overlapped at
 // all.
 OKW_IMPORT HANDLE OKW_API CreateEventW(SECURITY_ATTRIBUTES*, BOOL, BOOL, LPCWSTR);
+// The requests to end that other programs make of this one, counted: src/process.cpp.
+constexpr DWORD SEMAPHORE_MODIFY_STATE_ = 0x0002;
+constexpr ULONG WT_EXECUTEINWAITTHREAD_ = 0x00000004;
+OKW_IMPORT HANDLE OKW_API CreateSemaphoreW(SECURITY_ATTRIBUTES*, LONG, LONG, LPCWSTR);
+OKW_IMPORT HANDLE OKW_API OpenSemaphoreW(DWORD, BOOL, LPCWSTR);
+OKW_IMPORT BOOL   OKW_API ReleaseSemaphore(HANDLE, LONG, LONG*);
+OKW_IMPORT BOOL   OKW_API RegisterWaitForSingleObject(HANDLE*, HANDLE, void (OKW_API*)(LPVOID, unsigned char), LPVOID, ULONG, ULONG);
 OKW_IMPORT BOOL   OKW_API GetOverlappedResult(HANDLE, OVERLAPPED*, DWORD*, BOOL);
 OKW_IMPORT BOOL   OKW_API CancelIoEx(HANDLE, OVERLAPPED*);
 OKW_IMPORT BOOL   OKW_API SetFilePointerEx(HANDLE, LARGE_INTEGER, LARGE_INTEGER*, DWORD);
@@ -622,6 +630,13 @@ inline constexpr DWORD JOB_OBJECT_POST_AT_END_OF_JOB_ = 1u;
 struct JOB_END_OF_TIME_ { DWORD EndOfJobTimeAction; };
 OKW_IMPORT BOOL   OKW_API QueryInformationJobObject(HANDLE, int, LPVOID, DWORD, DWORD*);
 OKW_IMPORT BOOL   OKW_API IsProcessInJob(HANDLE, HANDLE, BOOL*);
+// openkal 0.27.4: the programs of a unit, and what a program is called. The list
+// follows its two counts.
+struct JOB_PROCESS_LIST_ { DWORD NumberOfAssignedProcesses, NumberOfProcessIdsInList; unsigned long long ProcessIdList[1]; };
+static_assert(sizeof(JOB_PROCESS_LIST_) == 16, "JOBOBJECT_BASIC_PROCESS_ID_LIST");
+inline constexpr int  JobObjectBasicProcessIdList_ = 3;
+inline constexpr DWORD ERROR_MORE_DATA_ = 234u;
+OKW_IMPORT BOOL   OKW_API QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, DWORD*);
 OKW_IMPORT BOOL   OKW_API K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX_*, DWORD);
 OKW_IMPORT HANDLE OKW_API CreateIoCompletionPort(HANDLE, HANDLE, unsigned long long, DWORD);
 OKW_IMPORT BOOL   OKW_API GetQueuedCompletionStatus(HANDLE, DWORD*, unsigned long long*, OVERLAPPED**, DWORD);

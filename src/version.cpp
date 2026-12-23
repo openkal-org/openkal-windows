@@ -44,7 +44,7 @@ kal_uintptr kal_props(kal_u64 iface) {
     if (iface == KAL_IFACE_EVENT)    return okw::event_props();
     // A connection reaches an address. No program of this system carries handles beside a stream's bytes,
     // so KAL_CONN_PROP_STREAM_HANDLES is withheld and that shape is refused (clause 7.22).
-    if (iface == KAL_IFACE_CONN)     return okw_net_props() | KAL_CONN_PROP_ADDRESS;
+    if (iface == KAL_IFACE_CONN)     return okw_net_props() | KAL_CONN_PROP_ADDRESS | KAL_CONN_PROP_JOBS;
     return 0;
 }
 
