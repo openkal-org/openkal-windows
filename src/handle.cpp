@@ -15,18 +15,24 @@ void event_close(kal_event q);
 extern "C" {
 
 void kal_close(kal_handle h) {
-    const kal_uintptr word = okw::conn_word(h.h);
     // Before the handle goes: an operation a queue holds upon it is cancelled, and its completion
     // is handed back with kal_err_closed (clause 7.24).
     switch (h.kind) {
         case KAL_KIND_STREAM_OWNED: okw::event_forget(reinterpret_cast<void*>(h.h), 0); break;
         case KAL_KIND_FILE:         okw::event_forget(okw::unpack(h.h), 0); break;
         case KAL_KIND_CONN: case KAL_KIND_LISTENER:
-            if (!okw::message_conn(h.h)) okw::event_forget(reinterpret_cast<void*>(okw::unpack_socket(h.h)), 0);
+            okw::event_forget(!okw::message_conn(h.h)     ? reinterpret_cast<void*>(okw::unpack_socket(h.h))
+                              : h.kind == KAL_KIND_CONN ? okw::unpack(okw::conn_word(h.h))
+                                                        : okw_channel_waiting(kal_listener{ okw::conn_word(h.h) }), 0);
             break;
         case KAL_KIND_PROCESS: okw::event_forget(nullptr, h.h); break;
         default: break;
     }
+    okw_release(h);
+}
+
+void okw_release(kal_handle h) {
+    const kal_uintptr word = okw::conn_word(h.h);
     switch (h.kind) {
         case KAL_KIND_EVENT:        okw::event_close(kal_event{ h.h }); return;
         case KAL_KIND_DIR:          okw_fs_close_dir(kal_dir{ h.h }); return;

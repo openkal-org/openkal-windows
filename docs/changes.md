@@ -13,12 +13,18 @@ Newest first, as the README kept them before it was shortened; the README states
 - **What a flush promises**: `KAL_FS_PROP_DURABLE_FLUSH` on NTFS, ReFS and the FAT family.
 - **When a file's entry last changed** (`kal_node_info::changed_ns`), in an enquiry and in a listing.
 - A start may carry 64 grants instead of 16.
+- **A message-shaped connection in a queue** (`src/channel.cpp`, `src/event.cpp`, clause 7.24): its receive, its
+  send and its listener's accept, completed by the port (`KAL_EVENT_PROP_MESSAGE`, `KAL_EVENT_PROP_SEND`). Its pipes
+  are opened overlapped; one a program of an earlier version opened is received from and sent upon as before, and
+  refused by a queue.
 
 Views of a started program (clauses 7.27 to 7.29) and a directory whose changes are kept apart (clause 7.30) are
 not offered; their properties are not claimed, and what asks for one is refused.
 
 Corrected: a directory with fewer rights keeps them when it is sent in a message; it arrived with all of them.
-A rename between two volumes is `kal_err_not_supported`; it was reported as a failure of the device.
+A rename between two volumes is `kal_err_not_supported`; it was reported as a failure of the device. A send upon a
+message-shaped connection no longer waits for a receive another context waits in upon the same end: the system
+performs one transfer at a time upon a pipe opened synchronously.
 
 ## What 0.24.5 corrects
 

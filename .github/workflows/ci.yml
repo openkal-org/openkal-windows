@@ -279,7 +279,7 @@ jobs:
           # the suite writes into because OPENKAL_CONFORMANCE_SECRET is set --- a
           # machine that exists for the run is the store's only user.
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart $extra
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send $extra
 
       # run-conformance.sh above has already pointed the manifest at the
       # specification's working tree and restored it through a trap; this
@@ -531,7 +531,7 @@ jobs:
           WINEDEBUG: '-all'
         run: |
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send \
             --target x86_64-windows-gnu
 
       - name: The exported surface is complete and contains nothing else
@@ -686,7 +686,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/collect.sh"
           OUT="$PWD/out" OPENKAL_CONFORMANCE_RUNNER="$RUNNER_TEMP/collect.sh" \
             bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send \
             $target
           sed "s|^openkal = .*$|openkal = { path = \".spec\" }|" mcpp.toml > mcpp.toml.next && mv mcpp.toml.next mcpp.toml
           mcpp test $target --no-run

@@ -1,10 +1,16 @@
 // openkal.conn's message shapes (openkal 0.27, clause 7.22; the channel of 0.26.3), as this system
 // does it. conn.cpp dispatches here.
 //
-// A PAIR OF MESSAGE-MODE PIPES. A message is one write, read as one message;
-// a read that stops short of it leaves the rest to the next read of the same
-// message, so the header is read first and the caller's bytes straight into its
-// buffer after it.
+// A PAIR OF MESSAGE-MODE PIPES. A message is one write, read as one message
+// and in one read, so that one its sender withdrew meanwhile (a send cancelled
+// in a queue, event.cpp) is never read in part.
+//
+// EVERY PIPE IS OPENED OVERLAPPED (openkal 0.27.4). Upon a synchronous handle
+// the system performs one transfer at a time, so a send waited for the receive
+// another context was waiting in; and no port completes one, so a connection
+// could not be submitted to a queue. A transfer made here carries an event of
+// its own and is waited for. One opened synchronously, by a program of an
+// earlier version, is used the same way and is refused by a queue alone.
 //
 // A HANDLE IS TAKEN OUT OF THE SENDER, NOT PUT INTO THE RECEIVER. A pipe names
 // the process that opened its other end, and that is the opener still after
@@ -22,8 +28,9 @@
 // and the receiver's handle has those: an earlier receiver finds a kind it does not know.
 //
 // A MESSAGE THAT DOES NOT FIT STAYS. A read of no bytes waits for the next
-// message and answers ERROR_MORE_DATA without taking any of it; its size and
-// its header are then read with PeekNamedPipe, which takes nothing.
+// message and answers ERROR_MORE_DATA without taking any of it, which is also
+// what a queue waits for; its size and its header are then read with
+// PeekNamedPipe, which takes nothing.
 #include "win.h"
 #include "internal.h"
 #include "handle.h"
@@ -48,6 +55,43 @@ void put_u32(unsigned char* p, kal_u32 v) { for (int i = 0; i < 4; ++i) p[i] = s
 void put_u64(unsigned char* p, kal_u64 v) { for (int i = 0; i < 8; ++i) p[i] = static_cast<unsigned char>(v >> (8 * i)); }
 kal_u32 get_u32(const unsigned char* p) { kal_u32 v = 0; for (int i = 3; i >= 0; --i) v = (v << 8) | p[i]; return v; }
 kal_u64 get_u64(const unsigned char* p) { kal_u64 v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | p[i]; return v; }
+
+// A buffer of this implementation's own, for one message.
+struct held_bytes {
+    unsigned char* at;
+    kal_uintptr    size;
+    explicit held_bytes(kal_uintptr n) : at(static_cast<unsigned char*>(kal_alloc(n, 8))), size(n) {}
+    ~held_bytes() { if (at) kal_free(at, size, 8); }
+    held_bytes(const held_bytes&) = delete;
+    held_bytes& operator=(const held_bytes&) = delete;
+};
+
+// ONE TRANSFER AFTER ANOTHER, EACH WAITED FOR HERE. The event's lowest position keeps the completion from a
+// port the pipe is associated with (stream.cpp); the system resets the event as each transfer begins.
+struct transfers {
+    HANDLE     pipe;
+    HANDLE     event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    OVERLAPPED ov{};
+    DWORD      moved = 0;
+    explicit transfers(HANDLE p) : pipe(p) {}
+    ~transfers() { if (event) CloseHandle(event); }
+    transfers(const transfers&) = delete;
+    transfers& operator=(const transfers&) = delete;
+
+    OVERLAPPED* next() {
+        ov = OVERLAPPED{};
+        ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(event) | 1u);
+        moved = 0;
+        return &ov;
+    }
+    // What the system answered to the transfer once it is done; 0 where it succeeded.
+    DWORD outcome(BOOL at_once) {
+        if (at_once) return 0;
+        const DWORD e = GetLastError();
+        if (e != ERROR_IO_PENDING) return e;
+        return GetOverlappedResult(pipe, &ov, &moved, TRUE) ? 0 : GetLastError();
+    }
+};
 
 bool is_channel(HANDLE h) {
     if (h == nullptr || h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_PIPE) return false;
@@ -87,6 +131,15 @@ kal_uintptr word_of(kal_uintptr kind, HANDLE h) {
     return kind == KAL_KIND_CONN && w != 0 ? w | okw::kMessageConn : w;
 }
 
+// The caller's bytes and the handles in a message of `total' bytes, as its header has them; false where it is not one.
+bool sized(const unsigned char* head, DWORD total, kal_uintptr* len, kal_uintptr* count) {
+    const kal_uintptr n = get_u32(head);
+    if (n > kMaxHandles || total < kHead + n * kEntry) return false;
+    *len = total - kHead - n * kEntry;
+    *count = n;
+    return true;
+}
+
 // The handle one received with the word `word' becomes; 0 where there is no room for it,
 // and it is then still the caller's.
 kal_uintptr take(kal_u32 word, HANDLE h) {
@@ -124,11 +177,11 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
     if (a == nullptr || b == nullptr) return kal_err_invalid;
     wchar_t name[64];
     pipe_name(name);
-    HANDLE server = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+    HANDLE server = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED_ | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                      PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
                                      1, kBuffer, kBuffer, 0, nullptr);
     if (server == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
-    HANDLE client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);
     if (client == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         CloseHandle(server);
@@ -146,10 +199,10 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
     return kal_ok;
 }
 
-int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
-                     const kal_handle* handles, kal_uintptr count) {
-    HANDLE pipe = static_cast<HANDLE>(okw::unpack(c.h));
-    if (!pipe || (len > 0 && bytes == nullptr) || (count > 0 && handles == nullptr)) return kal_err_invalid;
+// THE MESSAGE AS THE PIPE TAKES IT, with a copy of each handle for its receiver to take. Until it is sent the
+// copies are this program's; `okw_channel_discard' releases it, and the copies with it where it was not.
+int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out) {
+    if ((len > 0 && bytes == nullptr) || (count > 0 && handles == nullptr)) return kal_err_invalid;
     if (len > kMaxBytes || count > kMaxHandles) return kal_err_invalid;
     HANDLE sources[kMaxHandles];
     kal_u32 words[kMaxHandles];
@@ -166,34 +219,46 @@ int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
         words[i] |= rights << kRightsAt;
     }
     const DWORD head = kHead + static_cast<DWORD>(count) * kEntry;
-    auto* message = static_cast<unsigned char*>(kal_alloc(head + len, 8));
-    if (message == nullptr) return kal_err_no_memory;
-    struct releaser { void* p; kal_uintptr n; ~releaser() { kal_free(p, n, 8); } } release{ message, head + len };
-    HANDLE copies[kMaxHandles];
-    kal_uintptr made = 0;
-    auto undo = [&] { for (kal_uintptr i = 0; i < made; ++i) CloseHandle(copies[i]); };
-    put_u32(message, static_cast<kal_u32>(count));
-    put_u32(message + 4, GetCurrentProcessId());
+    out->len = head + static_cast<kal_u32>(len);
+    out->bytes = static_cast<unsigned char*>(kal_alloc(out->len, 8));
+    if (out->bytes == nullptr) return kal_err_no_memory;
+    put_u32(out->bytes, 0);   // how many copies there are
+    put_u32(out->bytes + 4, GetCurrentProcessId());
     for (kal_uintptr i = 0; i < count; ++i) {
-        if (!DuplicateHandle(GetCurrentProcess(), sources[i], GetCurrentProcess(), &copies[i], 0, FALSE,
-                             DUPLICATE_SAME_ACCESS)) {
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), sources[i], GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
             const DWORD e = GetLastError();
-            undo();
+            okw_channel_discard(out, false);
             return okw::translate_win32(e);
         }
-        ++made;
-        put_u32(message + kHead + i * kEntry, words[i]);
-        put_u64(message + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copies[i]));
+        put_u32(out->bytes + kHead + i * kEntry, words[i]);
+        put_u64(out->bytes + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copy));
+        put_u32(out->bytes, static_cast<kal_u32>(i + 1));
     }
     const auto* from = static_cast<const unsigned char*>(bytes);
-    for (kal_uintptr i = 0; i < len; ++i) message[head + i] = from[i];
-    DWORD written = 0;
-    if (!WriteFile(pipe, message, head + static_cast<DWORD>(len), &written, nullptr)) {
-        const DWORD e = GetLastError();
-        undo();
-        return e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA ? kal_err_closed : okw::translate_win32(e);
-    }
-    return written == head + len ? kal_ok : kal_err_io;
+    for (kal_uintptr i = 0; i < len; ++i) out->bytes[head + i] = from[i];
+    return kal_ok;
+}
+
+void okw_channel_discard(okw_outgoing* out, bool sent) {
+    if (out->bytes == nullptr) return;
+    for (kal_u32 i = 0; !sent && i < get_u32(out->bytes); ++i)
+        CloseHandle(reinterpret_cast<HANDLE>(get_u64(out->bytes + kHead + i * kEntry + 4)));
+    kal_free(out->bytes, out->len, 8);
+    *out = {};
+}
+
+int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
+                     const kal_handle* handles, kal_uintptr count) {
+    HANDLE pipe = static_cast<HANDLE>(okw::unpack(c.h));
+    if (!pipe) return kal_err_invalid;
+    okw_outgoing out{};
+    if (const int rc = okw_channel_compose(bytes, len, handles, count, &out); rc != kal_ok) return rc;
+    transfers one(pipe);
+    const DWORD e = one.event == nullptr ? static_cast<DWORD>(ERROR_NOT_ENOUGH_MEMORY)
+                                         : one.outcome(WriteFile(pipe, out.bytes, out.len, &one.moved, one.next()));
+    okw_channel_discard(&out, e == 0);
+    return e == 0 ? kal_ok : okw::translate_win32(e);
 }
 
 int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* len,
@@ -203,39 +268,30 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
         || (slots > 0 && handles == nullptr))
         return kal_err_invalid;
     // Wait for a message without taking any of it.
+    transfers one(pipe);
+    if (one.event == nullptr) return kal_err_no_memory;
     unsigned char none[1];
-    DWORD got = 0;
-    if (!ReadFile(pipe, none, 0, &got, nullptr)) {
-        const DWORD e = GetLastError();
-        if (e == ERROR_BROKEN_PIPE) return kal_err_closed;
-        if (e != ERROR_MORE_DATA) return okw::translate_win32(e);
-    }
-    unsigned char head[kHead + kEntry * kMaxHandles];
+    if (const DWORD e = one.outcome(ReadFile(pipe, none, 0, &one.moved, one.next())); e != 0 && e != ERROR_MORE_DATA)
+        return okw::translate_win32(e);
+    unsigned char first[kHead];
     DWORD peeked = 0, available = 0, left = 0;
-    if (!PeekNamedPipe(pipe, head, sizeof head, &peeked, &available, &left)) {
-        const DWORD e = GetLastError();
-        return e == ERROR_BROKEN_PIPE ? kal_err_closed : okw::translate_win32(e);
-    }
-    const DWORD total = peeked + left;
+    if (!PeekNamedPipe(pipe, first, sizeof first, &peeked, &available, &left)) return okw::translate_win32(GetLastError());
     if (peeked < kHead) return kal_err_io;
-    const kal_uintptr n = get_u32(head);
-    if (n > kMaxHandles || total < kHead + n * kEntry) return kal_err_io;
-    const DWORD head_len = kHead + static_cast<DWORD>(n) * kEntry;
-    const kal_uintptr body = total - head_len;
-    *len = body;
-    *count = n;
-    if (body > room || n > slots) return kal_err_no_space;
+    const DWORD total = peeked + left;
+    if (total > kBuffer || !sized(first, total, len, count)) return kal_err_io;
+    if (*len > room || *count > slots) return kal_err_no_space;
 
-    // Taken: the header, then the rest of the same message into the caller's buffer.
-    DWORD read = 0;
-    if (!ReadFile(pipe, head, head_len, &read, nullptr) && GetLastError() != ERROR_MORE_DATA) {
-        const DWORD e = GetLastError();
-        return e == ERROR_BROKEN_PIPE ? kal_err_closed : okw::translate_win32(e);
-    }
-    if (read != head_len) return kal_err_io;
-    if (body > 0) {
-        if (!ReadFile(pipe, bytes, static_cast<DWORD>(body), &read, nullptr) || read != body) return kal_err_io;
-    }
+    // Taken, in one read. Another message is there where its sender withdrew the one asked about; it is received
+    // as well, unless the caller has no room for it: it cannot be put back, and the connection has failed.
+    held_bytes message(total);
+    if (message.at == nullptr) return kal_err_no_memory;
+    if (const DWORD e = one.outcome(ReadFile(pipe, message.at, total, &one.moved, one.next())); e != 0)
+        return e == ERROR_MORE_DATA ? kal_err_io : okw::translate_win32(e);
+    if (one.moved < kHead || !sized(message.at, one.moved, len, count) || *len > room || *count > slots) return kal_err_io;
+    const unsigned char* head = message.at;
+    const kal_uintptr n = *count;
+    const unsigned char* body = head + kHead + n * kEntry;
+    for (kal_uintptr i = 0; i < *len; ++i) static_cast<unsigned char*>(bytes)[i] = body[i];
     if (n == 0) return kal_ok;
     HANDLE sender = OpenProcess(PROCESS_DUP_HANDLE, FALSE, get_u32(head + 4));
     if (sender == nullptr) return okw::translate_win32(GetLastError());
@@ -253,7 +309,7 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
             rc = kal_err_no_memory;
         }
         if (rc != kal_ok) {
-            for (kal_uintptr k = 0; k < i; ++k) kal_close(handles[k]);
+            for (kal_uintptr k = 0; k < i; ++k) okw_release(handles[k]);
             break;
         }
         handles[i] = kal_handle{ kind_received(word & kKindMask), h };
@@ -332,7 +388,7 @@ bool hex_key(const char* key, kal_uintptr n) {
 }
 
 HANDLE instance(const wchar_t* name, bool first) {
-    return CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0u),
+    return CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED_ | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0u),
                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
                             PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, nullptr);
 }
@@ -383,12 +439,24 @@ int okw_channel_accept(kal_listener lh, kal_conn* out) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
     if (l == nullptr || out == nullptr) return kal_err_invalid;
     if (l->waiting == nullptr) return kal_err_io;        // the next instance could not be made
-    // A connector that came before this call is connected already; one that came
-    // and went is too, and its end reports the close.
-    if (!ConnectNamedPipe(l->waiting, nullptr)) {
-        const DWORD e = GetLastError();
-        if (e != ERROR_PIPE_CONNECTED && e != ERROR_NO_DATA) return okw::translate_win32(e);
-    }
+    transfers one(l->waiting);
+    if (one.event == nullptr) return kal_err_no_memory;
+    if (const DWORD e = one.outcome(ConnectNamedPipe(l->waiting, one.next())); e != 0 && !okw_channel_connected(e))
+        return okw::translate_win32(e);
+    return okw_channel_accepted(lh, out);
+}
+
+// A connector that came before the accept is connected already; one that came and went is too, and its end
+// reports the close.
+bool okw_channel_connected(okw_u32 e) { return e == ERROR_PIPE_CONNECTED || e == ERROR_NO_DATA; }
+
+void* okw_channel_waiting(kal_listener lh) {
+    auto* l = reinterpret_cast<listener_state*>(lh.h);
+    return l == nullptr ? nullptr : l->waiting;
+}
+
+int okw_channel_accepted(kal_listener lh, kal_conn* out) {
+    auto* l = reinterpret_cast<listener_state*>(lh.h);
     HANDLE accepted = l->waiting;
     // The next, before this one is handed over: while it is made, a connector
     // finds the pipe busy and waits rather than finding no pipe.
@@ -416,7 +484,7 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
     wchar_t pipe[96];
     rendezvous_name(key, pipe);
     for (;;) {
-        HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD mode = PIPE_READMODE_MESSAGE;
             if (!SetNamedPipeHandleState(h, &mode, nullptr, nullptr)) {
