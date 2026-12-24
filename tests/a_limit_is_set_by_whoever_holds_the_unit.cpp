@@ -154,6 +154,21 @@ child takes{"takes", [](std::vector<std::string>) {
     return 44;    // nothing held it
 }};
 
+// The first program of a unit that once used more than its limit is to be: it takes, gives all of it back, says so,
+// and stays.
+child borrows{"borrows", [](std::vector<std::string>) {
+    kal_dir volume{};
+    kal_process other{};
+    kal_conn in{};
+    if (!locate_self(&volume) || !start(volume, "idles", nullptr, kal_stream{0}, &other)) return 45;
+    if (kal_conn_adopt(kal_stdin(), kMessages, &in) != kal_ok) return 46;
+    void* held = VirtualAlloc(nullptr, kTaken, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    const char word = held && VirtualFree(held, 0, MEM_RELEASE) ? 'd' : 'x';
+    if (!send(in, &word, 1, nullptr)) return 47;
+    kal_time_sleep(kLong);
+    return 0;
+}};
+
 child limits{"limits", [](std::vector<std::string>) {
     kal_conn in{};
     kal_job unit{};
@@ -191,4 +206,29 @@ UTest twice{"a_second_handle_of_a_unit_limits_it_as_the_first_does", [] {
         kal_close(kal_handle{ KAL_KIND_CONN, a.h });
         kal_close(kal_handle{ KAL_KIND_CONN, b.h });
     });
+}};
+
+// What a unit used before is not asked for now: a limit set below it is one the unit keeps within, and ends nothing.
+UTest lowered{"a_limit_below_what_a_unit_once_used_ends_nothing", [] {
+    if ((kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_JOB_LIMIT_HARD) == 0) { skip("this environment holds no limit on a job"); return; }
+    kal_dir volume{};
+    if (!locate_self(&volume)) { skip("this program's own name could not be expressed against a volume"); return; }
+    kal_job unit{};
+    kal_conn link{};
+    kal_process borrower{};
+    expect(fatal(started(volume, "borrows", &unit, link, borrower)));
+    expect(limited_by_another(volume, unit, kWide) == kal_ok) << "another program limits it, so that its holder has to look";
+    char word = 0;
+    kal_message m{ sizeof(kal_message), &word, 1, nullptr, 0 };
+    expect(fatal(kal_conn_recv(link, &m) == kal_ok && word == 'd')) << "it took and gave back";
+    expect(kal_process_job_limit(unit, KAL_JOB_LIMIT_MEMORY, kNarrow) == kal_ok) << "its holder limits it below what it had";
+    kal_time_sleep(1000000000u);    // ten looks: there is no event for what does not happen
+    expect(members(unit) == 2) << "both go on: " << members(unit);
+    expect(kal_process_job_terminate(unit) == kal_ok);
+    int status = 0, terminated = 0;
+    expect(kal_process_wait(borrower, &status, &terminated) == kal_ok && terminated == 1)
+        << "it was ended by its holder and for no limit: terminated " << terminated;
+    kal_close(kal_handle{ KAL_KIND_CONN, link.h });
+    kal_close(kal_handle{ KAL_KIND_PROCESS, borrower.h });
+    kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }};
