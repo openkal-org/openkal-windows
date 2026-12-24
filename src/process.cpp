@@ -398,6 +398,12 @@ inline void* process_of(kal_process p) {
 // ends the job. A program of a limited job that ended because an allocation was
 // refused, before that context ended the rest, is told apart by the job's own
 // record of the violation.
+// A JOB REPORTS TO ONE PORT, and whoever holds a unit places its limit: the one
+// that placed the first is told, and ends it. Any other (a program the unit was
+// handed to, or another handle in this one) finds the port taken. Its limit is
+// placed all the same, and the context looks at the job's record of the
+// violation every 100 ms, so that the unit is ended also where the program that
+// is told has gone (0.24.7).
 // WINE KEEPS NO MEMORY FOR A JOB AND HOLDS NO LIMIT ON ONE, and answers the
 // queries as though it did (a job's memory reads zero, a limit is accepted and
 // never reached). Measured under the wine of this repository's CI. Where the
@@ -418,6 +424,7 @@ struct limited {
     HANDLE   job;
     int      ended;
     kal_u64  processor;   // 0.27.2: nanoseconds of the job's user and kernel time; 0 for none
+    int      looked_at;   // the job reports to another's port, and is looked at from here
 };
 // The number a job ended for its limit gives its programs: one with the
 // customer bit set, which no status of this system's own has.
@@ -444,36 +451,46 @@ void end_for_limit(limited& r) {
     TerminateJobObject(r.job, kLimitCode);
 }
 
+// The job's own record that it refused what would have passed its memory limit.
+bool passed_its_memory(HANDLE job) {
+    JOB_VIOLATION_ v{};
+    return QueryInformationJobObject(job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
+        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_);
+}
+
 // A PROCESSOR LIMIT IS HELD BY THE JOB AND MADE EXACT BY THIS CONTEXT (0.27.2).
 // The job's own limit counts user time alone, so it is set to the time left
 // when the limit is placed and reports when the unit's user time has used it
 // (the unit's whole time is then past the limit); the kernel time a unit spends
 // is seen here, by reading the job's accounting again after the time left over
-// twice the processors (10 to 500 ms).
-DWORD processor_wait_ms() {
+// twice the processors (10 to 500 ms). A job that reports elsewhere is looked at
+// every 100 ms (0.24.7). The answer is how long this context may wait.
+DWORD look_at_limits() {
     kal_uintptr processors = kal_task_parallelism();
     if (processors == 0) processors = 1;
     kal_u64 wait_ns = 0;
-    bool any = false;
+    bool timed = false, looked_at = false;
     AcquireSRWLockExclusive(&g_limited_lock);
     for (auto& r : g_limited) {
-        if (!r.job || !r.processor || r.ended) continue;
+        if (!r.job || r.ended) continue;
+        if (r.looked_at && passed_its_memory(r.job)) { end_for_limit(r); continue; }
+        looked_at = looked_at || r.looked_at;
         kal_u64 used = 0;
-        if (!job_time(r.job, used)) continue;
+        if (!r.processor || !job_time(r.job, used)) continue;
         if (used >= r.processor) { end_for_limit(r); continue; }
         const kal_u64 within = (r.processor - used) / (2 * processors);
-        if (!any || within < wait_ns) wait_ns = within;
-        any = true;
+        if (!timed || within < wait_ns) wait_ns = within;
+        timed = true;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
-    if (!any) return 0xFFFFFFFFu;   // INFINITE
-    const kal_u64 ms = wait_ns / 1000000u;
-    return static_cast<DWORD>(ms < 10 ? 10 : ms > 500 ? 500 : ms);
+    DWORD ms = 0xFFFFFFFFu;   // INFINITE
+    if (timed) ms = static_cast<DWORD>(wait_ns / 1000000u < 10 ? 10 : wait_ns / 1000000u > 500 ? 500 : wait_ns / 1000000u);
+    return looked_at && ms > 100 ? 100 : ms;
 }
 
 DWORD OKW_API watch(LPVOID) {
     for (;;) {
-        const DWORD wait = processor_wait_ms();
+        const DWORD wait = look_at_limits();
         DWORD message = 0; unsigned long long key = 0; OVERLAPPED* detail = nullptr;
         if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, wait)) continue;
         if (message != JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_ && message != JOB_OBJECT_MSG_END_OF_JOB_TIME_) continue;
@@ -526,10 +543,7 @@ bool ended_by_limit(HANDLE process) {
         if (!r.job) continue;
         BOOL in = FALSE;
         if (!IsProcessInJob(process, r.job, &in) || !in) continue;
-        JOB_VIOLATION_ v{};
-        if (r.ended || (QueryInformationJobObject(r.job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
-                        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_)))
-            limit = true;
+        if (r.ended || passed_its_memory(r.job)) limit = true;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
     return limit;
@@ -1571,12 +1585,13 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
     if (fresh && value != 0) {
         if (!g_port) g_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
         JOB_PORT_ port{ h, g_port };
-        if (!g_port || !SetInformationJobObject(h, JobObjectAssociateCompletionPortInformation_, &port, sizeof port)) {
-            const DWORD why = GetLastError();
+        const bool told = g_port && SetInformationJobObject(h, JobObjectAssociateCompletionPortInformation_, &port, sizeof port);
+        // The job that has a port already answers that the parameter is not valid.
+        if (const DWORD why = told ? 0 : GetLastError(); !told && (!g_port || why != ERROR_INVALID_PARAMETER)) {
             ReleaseSRWLockExclusive(&g_limited_lock);
             return okw::translate_win32(why);
         }
-        *row = limited{ h, 0, 0 };
+        *row = limited{ h, 0, 0, !told };
     }
     if (row && kind == KAL_JOB_LIMIT_PROCESSOR) row->processor = value;
     ReleaseSRWLockExclusive(&g_limited_lock);
@@ -1596,8 +1611,8 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
                 return okw::translate_win32(GetLastError());
             }
             CloseHandle(t);
-        } else if (kind == KAL_JOB_LIMIT_PROCESSOR) {
-            // The context may be waiting with no time to watch: it looks again.
+        } else {
+            // The context may be waiting with no time to look: it looks again.
             PostQueuedCompletionStatus(g_port, 0, 0, nullptr);
         }
     }
