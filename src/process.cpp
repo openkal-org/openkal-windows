@@ -397,7 +397,16 @@ inline void* process_of(kal_process p) {
 // first limit waits on it, and on the job's report that it reached its limit it
 // ends the job. A program of a limited job that ended because an allocation was
 // refused, before that context ended the rest, is told apart by the job's own
-// record of the violation.
+// record, its peak.
+// A JOB REPORTS TO ONE PORT, and whoever holds a unit places its limit: the one
+// that placed the first is told, and ends it. Any other (a program the unit was
+// handed to, or another handle in this one) finds the port taken. Its limit is
+// placed all the same, and the context looks at the job's own record every
+// 100 ms, so that the unit is ended also where the program that is told has gone
+// (0.24.7). THE RECORD IS THE PEAK, which counts a refused allocation too
+// (measured by the CI of this repository); `ViolationLimitFlags' is of
+// notification limits alone. A peak never falls, so it says something only where
+// it moved: an allocation refused below what the unit once used is not seen here.
 // WINE KEEPS NO MEMORY FOR A JOB AND HOLDS NO LIMIT ON ONE, and answers the
 // queries as though it did (a job's memory reads zero, a limit is accepted and
 // never reached). Measured under the wine of this repository's CI. Where the
@@ -418,6 +427,8 @@ struct limited {
     HANDLE   job;
     int      ended;
     kal_u64  processor;   // 0.27.2: nanoseconds of the job's user and kernel time; 0 for none
+    int      looked_at;   // the job reports to another's port, and is looked at from here
+    kal_u64  peak;        // of the job's memory, as it was last read
 };
 // The number a job ended for its limit gives its programs: one with the
 // customer bit set, which no status of this system's own has.
@@ -444,36 +455,50 @@ void end_for_limit(limited& r) {
     TerminateJobObject(r.job, kLimitCode);
 }
 
+// Whether the job refused what would have passed its memory limit since its peak was read last: the peak moved, and
+// past the limit. Called with the lock held.
+bool refused_since(limited& r) {
+    JOB_LIMITS l{};
+    if (!QueryInformationJobObject(r.job, JobObjectExtendedLimitInformation_, &l, sizeof l, nullptr)) return false;
+    const bool refused = (l.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_) && l.PeakJobMemoryUsed > l.JobMemoryLimit
+                         && l.PeakJobMemoryUsed > r.peak;
+    r.peak = l.PeakJobMemoryUsed;
+    return refused;
+}
+
 // A PROCESSOR LIMIT IS HELD BY THE JOB AND MADE EXACT BY THIS CONTEXT (0.27.2).
 // The job's own limit counts user time alone, so it is set to the time left
 // when the limit is placed and reports when the unit's user time has used it
 // (the unit's whole time is then past the limit); the kernel time a unit spends
 // is seen here, by reading the job's accounting again after the time left over
-// twice the processors (10 to 500 ms).
-DWORD processor_wait_ms() {
+// twice the processors (10 to 500 ms). A job that reports elsewhere is looked at
+// every 100 ms (0.24.7). The answer is how long this context may wait.
+DWORD look_at_limits() {
     kal_uintptr processors = kal_task_parallelism();
     if (processors == 0) processors = 1;
     kal_u64 wait_ns = 0;
-    bool any = false;
+    bool timed = false, looked_at = false;
     AcquireSRWLockExclusive(&g_limited_lock);
     for (auto& r : g_limited) {
-        if (!r.job || !r.processor || r.ended) continue;
+        if (!r.job || r.ended) continue;
+        if (r.looked_at && refused_since(r)) { end_for_limit(r); continue; }
+        looked_at = looked_at || r.looked_at;
         kal_u64 used = 0;
-        if (!job_time(r.job, used)) continue;
+        if (!r.processor || !job_time(r.job, used)) continue;
         if (used >= r.processor) { end_for_limit(r); continue; }
         const kal_u64 within = (r.processor - used) / (2 * processors);
-        if (!any || within < wait_ns) wait_ns = within;
-        any = true;
+        if (!timed || within < wait_ns) wait_ns = within;
+        timed = true;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
-    if (!any) return 0xFFFFFFFFu;   // INFINITE
-    const kal_u64 ms = wait_ns / 1000000u;
-    return static_cast<DWORD>(ms < 10 ? 10 : ms > 500 ? 500 : ms);
+    DWORD ms = 0xFFFFFFFFu;   // INFINITE
+    if (timed) ms = static_cast<DWORD>(wait_ns / 1000000u < 10 ? 10 : wait_ns / 1000000u > 500 ? 500 : wait_ns / 1000000u);
+    return looked_at && ms > 100 ? 100 : ms;
 }
 
 DWORD OKW_API watch(LPVOID) {
     for (;;) {
-        const DWORD wait = processor_wait_ms();
+        const DWORD wait = look_at_limits();
         DWORD message = 0; unsigned long long key = 0; OVERLAPPED* detail = nullptr;
         if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, wait)) continue;
         if (message != JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_ && message != JOB_OBJECT_MSG_END_OF_JOB_TIME_) continue;
@@ -518,18 +543,83 @@ int make_unit(HANDLE& job, char (&narrow)[96]) {
 // The system's handle of a unit's word, or null.
 inline HANDLE unit_of(kal_job j) { return static_cast<HANDLE>(okw::unpack(okw::unit_word(j.h))); }
 
-// Whether `process' ended because a limited job it belongs to reached its limit.
+// EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
+// wraps, so the word is never zero again once a request has arrived. The
+// routine runs on a context of the system's for each event, and events may
+// overlap, so the addition is atomic.
+kal_u32 g_stop_word = 0;
+long    g_taken_over = 0;    // the requests to end this program are counted, and do not end it
+void request_arrived() {
+    volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
+    if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
+    WakeByAddressAll(&g_stop_word);
+}
+
+// WHAT IS TYPED TO INTERRUPT IS FOR THE UNIT THAT HAS THE FOREGROUND (0.24.7, clause 7.20). A console has no foreground
+// group, and says Ctrl+C to every program at it. One that gave the foreground to a unit --- it runs a command for the
+// person, or is one that no image replaces --- took it for a request to end itself, and ended a program that does with
+// an interrupt what it does then: stops its command, and goes on. It is not such a request while the unit has a
+// program, which is read from the unit when the key comes; so nothing has to be taken back. Ctrl+Break, a console that
+// closes and what another program asks (clause 7.31) are requests as before.
+SRWLOCK_ g_given_lock{};
+HANDLE   g_given = nullptr;    // the unit's job, by a handle of this file's own
+
+bool foreground_is_given() {
+    JOB_ACCOUNTING_ a{};
+    AcquireSRWLockExclusive(&g_given_lock);
+    const bool given = g_given && QueryInformationJobObject(g_given, JobObjectBasicAccountingInformation_, &a, sizeof a, nullptr)
+                    && a.ActiveProcesses != 0;
+    ReleaseSRWLockExclusive(&g_given_lock);
+    return given;
+}
+// HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
+// the next routine, whose default is to end the program at once --- so the
+// word was set and the program was gone before anything could read it.
+// Measured: a console interrupt ended the program the word was armed in.
+//
+// Ctrl+C and Ctrl+Break are handled and the program continues. A console that
+// is closing, a user logging off and a system shutting down are recorded the
+// same way; for those this system ends the program shortly after the routine
+// returns, whatever it returns, which process.h states as a request that is
+// not a veto.
+//
+// THE TAKE-OVER RULE (0.17) HOLDS WITHOUT ANYTHING HERE: a program started
+// with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
+// installing a routine does not clear, so a request its starter declined
+// stays declined.
+BOOL OKW_API console_says(DWORD what) {
+    if (what == CTRL_C_EVENT_ && foreground_is_given()) return TRUE;
+    if (okw::atomic::load(&g_taken_over) == 0) return FALSE;
+    request_arrived();
+    return TRUE;
+}
+void hear_the_console() {
+    static long heard = 0;
+    if (okw::atomic::increment(&heard) == 1) SetConsoleCtrlHandler(console_says, TRUE);
+}
+void give_foreground(HANDLE unit) {
+    BOOL   mine = FALSE;    // the unit this program is in: it hears what that hears
+    HANDLE own  = nullptr;
+    if (IsProcessInJob(GetCurrentProcess(), unit, &mine) && mine) return;
+    if (!DuplicateHandle(GetCurrentProcess(), unit, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+    AcquireSRWLockExclusive(&g_given_lock);
+    const HANDLE before = g_given;
+    g_given = own;
+    ReleaseSRWLockExclusive(&g_given_lock);
+    if (before) CloseHandle(before);
+    hear_the_console();
+}
+
+// Whether `process' ended because a limited job it belongs to reached its limit. One that ended at a refusal may be
+// asked after before the context was told of it or looked: its unit ends then as it would have.
 bool ended_by_limit(HANDLE process) {
     bool limit = false;
     AcquireSRWLockExclusive(&g_limited_lock);
-    for (const auto& r : g_limited) {
-        if (!r.job) continue;
+    for (auto& r : g_limited) {
         BOOL in = FALSE;
-        if (!IsProcessInJob(process, r.job, &in) || !in) continue;
-        JOB_VIOLATION_ v{};
-        if (r.ended || (QueryInformationJobObject(r.job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
-                        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_)))
-            limit = true;
+        if (!r.job || !IsProcessInJob(process, r.job, &in) || !in) continue;
+        if (!r.ended && refused_since(r)) end_for_limit(r);
+        limit = limit || r.ended;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
     return limit;
@@ -949,7 +1039,8 @@ int kal_process_spawn(const kal_spawn* how,
     if (keep && (how->job == nullptr || how->job->h != 0)) return kal_err_invalid;
     // THE TERMINAL'S FOREGROUND AND NONE AT ALL (0.26.3, clauses 7.20 and 7.21).
     // A console has no foreground group: a unit given the foreground may use it
-    // already, so the flag asks for nothing here but its unit. Without a
+    // already, so what the flag gives is what is typed to interrupt
+    // (`console_says'). Without a
     // controlling terminal is a start detached from the console; a console
     // handle among its streams could not be used by such a program, and is
     // refused, as the other refusals are, on every system alike.
@@ -1154,6 +1245,11 @@ int kal_process_spawn(const kal_spawn* how,
         // escape the job before the job holds it.
         DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit ? 0x4u /* CREATE_SUSPENDED */ : 0u)
                        | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u);
+        // A PROGRAM WITHOUT A CONSOLE OPENS NO WINDOW BY STARTING ONE (0.24.7). The system gives a console program its
+        // starter's console, and where that has none, one of its own with a window: a service started without a terminal
+        // (clause 7.21) put a window on the person's desktop with each program it started. What it starts has a console
+        // without a window instead, which the programs started from there have as well, by whatever means.
+        if (!no_terminal && GetConsoleCP() == 0) creation |= CREATE_NO_WINDOW;
         BOOL  inherit_handles = FALSE;
         if (window.count > 0 && attrs.build(window)) {
             startup.cb = sizeof(STARTUPINFOEXW);
@@ -1212,6 +1308,13 @@ int kal_process_spawn(const kal_spawn* how,
         record->process = info.hProcess;
         record->job = job;
         record->gone = 0;
+    }
+    // Given before it runs, where the terminal is what it reads, as on a system whose terminal has a foreground.
+    if (how->flags & KAL_SPAWN_FOREGROUND) {
+        const HANDLE input = (how->flags & KAL_SPAWN_NULL_IN) ? nullptr
+                           : streams && streams->in.h ? reinterpret_cast<HANDLE>(streams->in.h) : GetStdHandle(STD_INPUT_HANDLE);
+        DWORD mode = 0;
+        if (input && GetConsoleMode(input, &mode)) give_foreground(unit);
     }
     if (bound || unit) ResumeThread(info.hThread);
     CloseHandle(info.hThread);
@@ -1316,9 +1419,6 @@ int kal_process_info(kal_process p, kal_u32 wanted, kal_program_info* out) {
 // of it is one request; `kal_process_terminate' looks for it, and ends a program
 // that has none.
 namespace {
-kal_u32 g_stop_word = 0;
-long    g_stop_armed = 0;
-
 // In the session's own namespace: the program's number and the moment it
 // started, so that a number given to another program later names nothing of it.
 bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
@@ -1334,31 +1434,6 @@ bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
     return true;
 }
 
-// HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
-// the next routine, whose default is to end the program at once --- so the
-// word was set and the program was gone before anything could read it.
-// Measured: a console interrupt ended the program the word was armed in.
-//
-// Ctrl+C and Ctrl+Break are handled and the program continues. A console that
-// is closing, a user logging off and a system shutting down are recorded the
-// same way; for those this system ends the program shortly after the routine
-// returns, whatever it returns, which process.h states as a request that is
-// not a veto.
-//
-// THE TAKE-OVER RULE (0.17) HOLDS WITHOUT ANYTHING HERE: a program started
-// with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
-// installing a routine does not clear, so a request its starter declined
-// stays declined.
-void request_arrived() {
-    // EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
-    // wraps, so the word is never zero again once a request has arrived. The
-    // routine runs on a context of the system's for each event, and events may
-    // overlap, so the addition is atomic.
-    volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
-    if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
-    WakeByAddressAll(&g_stop_word);
-}
-BOOL OKW_API stop_routine(DWORD) { request_arrived(); return TRUE; }
 void OKW_API stop_asked(LPVOID, unsigned char) { request_arrived(); }
 
 // The semaphore and the wait upon it last as long as the program. Without the
@@ -1375,8 +1450,8 @@ void hear_requests() {
 // Armed on the first enquiry, so that adding this operation changes nothing
 // for a program that does not use it.
 const kal_u32* kal_process_stop_requested(void) {
-    if (okw::atomic::increment(&g_stop_armed) == 1) {
-        SetConsoleCtrlHandler(stop_routine, TRUE);
+    if (okw::atomic::increment(&g_taken_over) == 1) {
+        hear_the_console();
         hear_requests();
     }
     return &g_stop_word;
@@ -1397,10 +1472,17 @@ int kal_process_end_as_requested(void) {
 // THE TERMINAL'S FOREGROUND (openkal 0.26.3, clause 7.20). A console has no
 // foreground group: every program attached to it reads and writes it, so what
 // the operation promises --- the unit may use the terminal --- holds without an
-// act. It still answers only for a terminal.
-int kal_process_job_foreground(kal_stream terminal, const kal_job*) {
+// act. What a unit is given is what is typed to interrupt (`console_says'), and
+// it has that for as long as it has a program: taking it back changes nothing.
+// It still answers only for a terminal.
+int kal_process_job_foreground(kal_stream terminal, const kal_job* unit) {
     DWORD mode = 0;
     if (!GetConsoleMode(reinterpret_cast<void*>(terminal.h), &mode)) return kal_err_invalid;
+    if (unit != nullptr) {
+        const HANDLE job = unit_of(*unit);
+        if (!job) return kal_err_invalid;
+        give_foreground(job);
+    }
     return kal_ok;
 }
 
@@ -1571,13 +1653,16 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
     if (fresh && value != 0) {
         if (!g_port) g_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
         JOB_PORT_ port{ h, g_port };
-        if (!g_port || !SetInformationJobObject(h, JobObjectAssociateCompletionPortInformation_, &port, sizeof port)) {
-            const DWORD why = GetLastError();
+        const bool told = g_port && SetInformationJobObject(h, JobObjectAssociateCompletionPortInformation_, &port, sizeof port);
+        // The job that has a port already answers that the parameter is not valid.
+        if (const DWORD why = told ? 0 : GetLastError(); !told && (!g_port || why != ERROR_INVALID_PARAMETER)) {
             ReleaseSRWLockExclusive(&g_limited_lock);
             return okw::translate_win32(why);
         }
-        *row = limited{ h, 0, 0 };
+        *row = limited{ h, 0, 0, !told, 0 };
     }
+    // What the unit used before this limit was placed is not asked for now.
+    if (row && kind == KAL_JOB_LIMIT_MEMORY) row->peak = limits.PeakJobMemoryUsed;
     if (row && kind == KAL_JOB_LIMIT_PROCESSOR) row->processor = value;
     ReleaseSRWLockExclusive(&g_limited_lock);
     if (!SetInformationJobObject(h, JobObjectExtendedLimitInformation_, &limits, sizeof limits))
@@ -1596,8 +1681,8 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
                 return okw::translate_win32(GetLastError());
             }
             CloseHandle(t);
-        } else if (kind == KAL_JOB_LIMIT_PROCESSOR) {
-            // The context may be waiting with no time to watch: it looks again.
+        } else {
+            // The context may be waiting with no time to look: it looks again.
             PostQueuedCompletionStatus(g_port, 0, 0, nullptr);
         }
     }

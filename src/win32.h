@@ -195,6 +195,7 @@ enum : DWORD {
     FILE_BEGIN = 0, FILE_CURRENT = 1, FILE_END = 2,
 
     CREATE_UNICODE_ENVIRONMENT = 0x00000400u,
+    CREATE_NO_WINDOW           = 0x08000000u,
     OPEN_EXISTING     = 3,
     CREATE_NEW        = 1,
     // A file with no name (openkal 0.27, KAL_OPEN_ANONYMOUS): a temporary file
@@ -338,6 +339,7 @@ inline constexpr DWORD PIPE_READMODE_MESSAGE         = 0x00000002u;
 inline constexpr DWORD PIPE_REJECT_REMOTE_CLIENTS    = 0x00000008u;
 inline constexpr DWORD PIPE_SERVER_END               = 0x00000001u;
 OKW_IMPORT BOOL   OKW_API GetConsoleMode(HANDLE, DWORD*);
+OKW_IMPORT UINT   OKW_API GetConsoleCP(void);
 OKW_IMPORT BOOL   OKW_API SetConsoleMode(HANDLE, DWORD);
 
 // The console's dimensions, for openkal.terminal. The structure is this
@@ -425,6 +427,7 @@ OKW_IMPORT BOOL   OKW_API TerminateJobObject(HANDLE, UINT);
 // on a context this environment starts, which is why the interface is a word and
 // not a disposition --- see kal_process_stop_requested.
 OKW_IMPORT BOOL   OKW_API SetConsoleCtrlHandler(BOOL (OKW_API*)(DWORD), BOOL);
+constexpr DWORD CTRL_C_EVENT_ = 0;
 OKW_IMPORT HANDLE OKW_API GetCurrentProcess(void);
 OKW_IMPORT DWORD  OKW_API WaitForSingleObject(HANDLE, DWORD);
 

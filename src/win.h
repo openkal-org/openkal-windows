@@ -351,6 +351,7 @@ inline constexpr long status_buffer_overflow = static_cast<long>(0x80000005ul);
 // whose call answers this cannot be performed here, and a word claiming it would
 // be describing the interface rather than the environment.
 inline constexpr long status_not_implemented = static_cast<long>(0xC0000002ul);
+inline constexpr long status_alerted         = 0x101;    // a success: the wait was ended before it had anything
 inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000279ul);   // no open reaches the node
 
 // --- translation -------------------------------------------------------------

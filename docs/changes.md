@@ -2,6 +2,36 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.7 corrects
+
+A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to
+limit it gives it: a second one, another program the unit was handed to or another handle of the same program,
+was refused with `kal_err_invalid` and no limit was set. Its limit is now placed all the same, and it looks at the
+job's peak, which counts a refused allocation, every 100 ms, so that the unit is ended also where the first program
+has gone. An allocation refused below what the unit once used is not seen that way: the job holds the limit all the
+same.
+
+A program that ends by itself at the refused allocation is reported as ended for the limit (`KAL_TERMINATED_LIMIT`)
+also where it is waited for before the job's report was read: the job's peak says it. The record that was read for it
+before (`ViolationLimitFlags`) is of notification limits alone.
+
+A console's stream is carried by no connection (`kal_conn_send`, `kal_event_send`: `kal_err_not_supported`, and nothing
+is sent; clause 7.22). It arrived as a handle that was the receiver's own console or none, and what was written there was
+shown nowhere.
+
+A program without a console opens no window by starting another. The system gives a console program whose starter has no
+console one of its own, with a window: each program a service started appeared on the person's desktop. It has a console
+without a window now, and so have the programs it starts.
+
+An interrupt typed at a console does not end the input of a program that takes requests over: the read that waited there
+goes on, where it reported the end of the input.
+
+An interrupt typed at a console is for the unit that was given its foreground (`KAL_SPAWN_FOREGROUND`,
+`kal_process_job_foreground`; clause 7.20) for as long as that has a program, as where a terminal has a foreground. The
+system says it to every program at the console, and the one that had given the foreground took it for a request to end
+itself: one that runs a command for a person ended a program that would have stopped what it does and gone on. Ctrl+Break,
+a console that closes and what another program asks (`kal_process_terminate`) are requests as before.
+
 ## What 0.24.6 adds (openkal 0.27.4)
 
 - **A unit that keeps its programs, listed, paused and handed over** (`src/process.cpp`, clause 7.26).
