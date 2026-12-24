@@ -7,7 +7,9 @@ Newest first, as the README kept them before it was shortened; the README states
 A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to
 limit it gives it: a second one, another program the unit was handed to or another handle of the same program,
 was refused with `kal_err_invalid` and no limit was set. Its limit is now placed all the same, and it looks at the
-job's record of the violation every 100 ms, so that the unit is ended also where the first program has gone.
+job's peak, which counts a refused allocation, every 100 ms, so that the unit is ended also where the first program
+has gone. An allocation refused below what the unit once used is not seen that way: the job holds the limit all the
+same.
 
 ## What 0.24.6 adds (openkal 0.27.4)
 

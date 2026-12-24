@@ -401,9 +401,12 @@ inline void* process_of(kal_process p) {
 // A JOB REPORTS TO ONE PORT, and whoever holds a unit places its limit: the one
 // that placed the first is told, and ends it. Any other (a program the unit was
 // handed to, or another handle in this one) finds the port taken. Its limit is
-// placed all the same, and the context looks at the job's record of the
-// violation every 100 ms, so that the unit is ended also where the program that
-// is told has gone (0.24.7).
+// placed all the same, and the context looks at the job's own record every
+// 100 ms, so that the unit is ended also where the program that is told has gone
+// (0.24.7). THE RECORD IS THE PEAK, which counts a refused allocation too
+// (measured by the CI of this repository); `ViolationLimitFlags' is of
+// notification limits alone. A peak never falls, so it says something only where
+// it moved: an allocation refused below what the unit once used is not seen here.
 // WINE KEEPS NO MEMORY FOR A JOB AND HOLDS NO LIMIT ON ONE, and answers the
 // queries as though it did (a job's memory reads zero, a limit is accepted and
 // never reached). Measured under the wine of this repository's CI. Where the
@@ -425,6 +428,7 @@ struct limited {
     int      ended;
     kal_u64  processor;   // 0.27.2: nanoseconds of the job's user and kernel time; 0 for none
     int      looked_at;   // the job reports to another's port, and is looked at from here
+    kal_u64  peak;        // of the job's memory, as it was last read
 };
 // The number a job ended for its limit gives its programs: one with the
 // customer bit set, which no status of this system's own has.
@@ -451,12 +455,15 @@ void end_for_limit(limited& r) {
     TerminateJobObject(r.job, kLimitCode);
 }
 
-// The job's own record that more was asked of it than its memory limit lets it hold: a peak past the limit.
-// (`ViolationLimitFlags' is of notification limits alone, and says nothing of this one.)
-bool passed_its_memory(HANDLE job) {
+// Whether the job refused what would have passed its memory limit since its peak was read last: the peak moved, and
+// past the limit. Called with the lock held.
+bool refused_since(limited& r) {
     JOB_LIMITS l{};
-    return QueryInformationJobObject(job, JobObjectExtendedLimitInformation_, &l, sizeof l, nullptr)
-        && (l.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_) && l.PeakJobMemoryUsed > l.JobMemoryLimit;
+    if (!QueryInformationJobObject(r.job, JobObjectExtendedLimitInformation_, &l, sizeof l, nullptr)) return false;
+    const bool refused = (l.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_) && l.PeakJobMemoryUsed > l.JobMemoryLimit
+                         && l.PeakJobMemoryUsed > r.peak;
+    r.peak = l.PeakJobMemoryUsed;
+    return refused;
 }
 
 // A PROCESSOR LIMIT IS HELD BY THE JOB AND MADE EXACT BY THIS CONTEXT (0.27.2).
@@ -474,7 +481,7 @@ DWORD look_at_limits() {
     AcquireSRWLockExclusive(&g_limited_lock);
     for (auto& r : g_limited) {
         if (!r.job || r.ended) continue;
-        if (r.looked_at && passed_its_memory(r.job)) { end_for_limit(r); continue; }
+        if (r.looked_at && refused_since(r)) { end_for_limit(r); continue; }
         looked_at = looked_at || r.looked_at;
         kal_u64 used = 0;
         if (!r.processor || !job_time(r.job, used)) continue;
@@ -540,11 +547,16 @@ inline HANDLE unit_of(kal_job j) { return static_cast<HANDLE>(okw::unpack(okw::u
 bool ended_by_limit(HANDLE process) {
     bool limit = false;
     AcquireSRWLockExclusive(&g_limited_lock);
-    for (const auto& r : g_limited) {
+    for (auto& r : g_limited) {
         if (!r.job) continue;
         BOOL in = FALSE;
         if (!IsProcessInJob(process, r.job, &in) || !in) continue;
-        if (r.ended || passed_its_memory(r.job)) limit = true;
+        // One that ended for a refusal before it was looked at: the unit ends as if it had been.
+        if (!r.ended && r.looked_at && refused_since(r)) end_for_limit(r);
+        JOB_VIOLATION_ v{};
+        if (r.ended || (QueryInformationJobObject(r.job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
+                        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_)))
+            limit = true;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
     return limit;
@@ -1592,8 +1604,10 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
             ReleaseSRWLockExclusive(&g_limited_lock);
             return okw::translate_win32(why);
         }
-        *row = limited{ h, 0, 0, !told };
+        *row = limited{ h, 0, 0, !told, 0 };
     }
+    // What the unit used before this limit was placed is not asked for now.
+    if (row && kind == KAL_JOB_LIMIT_MEMORY) row->peak = limits.PeakJobMemoryUsed;
     if (row && kind == KAL_JOB_LIMIT_PROCESSOR) row->processor = value;
     ReleaseSRWLockExclusive(&g_limited_lock);
     if (!SetInformationJobObject(h, JobObjectExtendedLimitInformation_, &limits, sizeof limits))
