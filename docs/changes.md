@@ -11,6 +11,10 @@ job's peak, which counts a refused allocation, every 100 ms, so that the unit is
 has gone. An allocation refused below what the unit once used is not seen that way: the job holds the limit all the
 same.
 
+A program that ends by itself at the refused allocation is reported as ended for the limit (`KAL_TERMINATED_LIMIT`)
+also where it is waited for before the job's report was read: the job's peak says it. The record that was read for it
+before (`ViolationLimitFlags`) is of notification limits alone.
+
 ## What 0.24.6 adds (openkal 0.27.4)
 
 - **A unit that keeps its programs, listed, paused and handed over** (`src/process.cpp`, clause 7.26).

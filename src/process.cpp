@@ -397,7 +397,7 @@ inline void* process_of(kal_process p) {
 // first limit waits on it, and on the job's report that it reached its limit it
 // ends the job. A program of a limited job that ended because an allocation was
 // refused, before that context ended the rest, is told apart by the job's own
-// record of the violation.
+// record, its peak.
 // A JOB REPORTS TO ONE PORT, and whoever holds a unit places its limit: the one
 // that placed the first is told, and ends it. Any other (a program the unit was
 // handed to, or another handle in this one) finds the port taken. Its limit is
@@ -543,20 +543,16 @@ int make_unit(HANDLE& job, char (&narrow)[96]) {
 // The system's handle of a unit's word, or null.
 inline HANDLE unit_of(kal_job j) { return static_cast<HANDLE>(okw::unpack(okw::unit_word(j.h))); }
 
-// Whether `process' ended because a limited job it belongs to reached its limit.
+// Whether `process' ended because a limited job it belongs to reached its limit. One that ended at a refusal may be
+// asked after before the context was told of it or looked: its unit ends then as it would have.
 bool ended_by_limit(HANDLE process) {
     bool limit = false;
     AcquireSRWLockExclusive(&g_limited_lock);
     for (auto& r : g_limited) {
-        if (!r.job) continue;
         BOOL in = FALSE;
-        if (!IsProcessInJob(process, r.job, &in) || !in) continue;
-        // One that ended for a refusal before it was looked at: the unit ends as if it had been.
-        if (!r.ended && r.looked_at && refused_since(r)) end_for_limit(r);
-        JOB_VIOLATION_ v{};
-        if (r.ended || (QueryInformationJobObject(r.job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
-                        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_)))
-            limit = true;
+        if (!r.job || !IsProcessInJob(process, r.job, &in) || !in) continue;
+        if (!r.ended && refused_since(r)) end_for_limit(r);
+        limit = limit || r.ended;
     }
     ReleaseSRWLockExclusive(&g_limited_lock);
     return limit;

@@ -105,16 +105,16 @@ template <class F> bool eventually(F&& holds) {
     return false;
 }
 
-// A unit of two programs, one idle and one that takes memory when told. `limits' places its limits; then what is
-// taken is more than the lower, and the whole unit is to be ended for it.
-template <class F> void ends_for_its_limit(F&& limits) {
+// A unit of two programs, one idle and one that takes memory when told (`errand'). `limits' places its limits; then
+// what is taken is more than the lower, and the whole unit is to be ended for it.
+template <class F> void ends_for_its_limit(F&& limits, const char* errand = "takes") {
     if ((kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_JOB_LIMIT_HARD) == 0) { skip("this environment holds no limit on a job"); return; }
     kal_dir volume{};
     if (!locate_self(&volume)) { skip("this program's own name could not be expressed against a volume"); return; }
     kal_job unit{};
     kal_conn go{};
     kal_process taker{};
-    expect(fatal(started(volume, "takes", &unit, go, taker)));
+    expect(fatal(started(volume, errand, &unit, go, taker)));
     expect(fatal(eventually([&] { return members(unit) == 2; }))) << "both are its programs: " << members(unit);
     limits(volume, unit);
     const char word = 'g';
@@ -129,16 +129,9 @@ template <class F> void ends_for_its_limit(F&& limits) {
     kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }
 
-}  // namespace
-
-child idles{"idles", [](std::vector<std::string>) {
-    kal_time_sleep(kLong);
-    return 0;
-}};
-
 // The first program of the unit: it starts another, and takes memory when it is told. Refused, it stays, as a program
-// that does not mind a refusal would.
-child takes{"takes", [](std::vector<std::string>) {
+// that does not mind a refusal would, or ends.
+int takes_until_refused(bool stays) {
     kal_dir volume{};
     kal_process other{};
     kal_conn in{};
@@ -148,11 +141,21 @@ child takes{"takes", [](std::vector<std::string>) {
     if (kal_conn_adopt(kal_stdin(), kMessages, &in) != kal_ok || kal_conn_recv(in, &m) != kal_ok) return 42;
     for (kal_u64 held = 0; held < kTaken; held += 16 * kMiB)
         if (!VirtualAlloc(nullptr, 16 * kMiB, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) {
-            kal_time_sleep(kLong);
+            if (stays) kal_time_sleep(kLong);
             return 43;
         }
     return 44;    // nothing held it
+}
+
+}  // namespace
+
+child idles{"idles", [](std::vector<std::string>) {
+    kal_time_sleep(kLong);
+    return 0;
 }};
+
+child takes{"takes", [](std::vector<std::string>) { return takes_until_refused(true); }};
+child leaves{"leaves", [](std::vector<std::string>) { return takes_until_refused(false); }};
 
 // The first program of a unit that once used more than its limit is to be: it takes, gives all of it back, says so,
 // and stays.
@@ -206,6 +209,18 @@ UTest twice{"a_second_handle_of_a_unit_limits_it_as_the_first_does", [] {
         kal_close(kal_handle{ KAL_KIND_CONN, a.h });
         kal_close(kal_handle{ KAL_KIND_CONN, b.h });
     });
+}};
+
+// A program that ends by itself at the refusal ended for the limit too, and so does the rest of its unit; also where the
+// program that is told of a refusal has gone, and its holder has not looked yet.
+UTest refused{"a_program_that_ends_at_a_refused_allocation_ended_for_the_limit", [] {
+    ends_for_its_limit([](kal_dir, kal_job unit) {
+        expect(kal_process_job_limit(unit, KAL_JOB_LIMIT_MEMORY, kNarrow) == kal_ok) << "its holder limits it";
+    }, "leaves");
+    ends_for_its_limit([](kal_dir volume, kal_job unit) {
+        expect(limited_by_another(volume, unit, kWide) == kal_ok) << "another program limits it, and ends";
+        expect(kal_process_job_limit(unit, KAL_JOB_LIMIT_MEMORY, kNarrow) == kal_ok) << "its holder limits it then";
+    }, "leaves");
 }};
 
 // What a unit used before is not asked for now: a limit set below it is one the unit keeps within, and ends nothing.
