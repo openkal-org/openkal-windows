@@ -451,11 +451,12 @@ void end_for_limit(limited& r) {
     TerminateJobObject(r.job, kLimitCode);
 }
 
-// The job's own record that it refused what would have passed its memory limit.
+// The job's own record that more was asked of it than its memory limit lets it hold: a peak past the limit.
+// (`ViolationLimitFlags' is of notification limits alone, and says nothing of this one.)
 bool passed_its_memory(HANDLE job) {
-    JOB_VIOLATION_ v{};
-    return QueryInformationJobObject(job, JobObjectLimitViolationInformation_, &v, sizeof v, nullptr)
-        && (v.ViolationLimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_);
+    JOB_LIMITS l{};
+    return QueryInformationJobObject(job, JobObjectExtendedLimitInformation_, &l, sizeof l, nullptr)
+        && (l.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_) && l.PeakJobMemoryUsed > l.JobMemoryLimit;
 }
 
 // A PROCESSOR LIMIT IS HELD BY THE JOB AND MADE EXACT BY THIS CONTEXT (0.27.2).
