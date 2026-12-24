@@ -427,6 +427,7 @@ OKW_IMPORT BOOL   OKW_API TerminateJobObject(HANDLE, UINT);
 // on a context this environment starts, which is why the interface is a word and
 // not a disposition --- see kal_process_stop_requested.
 OKW_IMPORT BOOL   OKW_API SetConsoleCtrlHandler(BOOL (OKW_API*)(DWORD), BOOL);
+constexpr DWORD CTRL_C_EVENT_ = 0;
 OKW_IMPORT HANDLE OKW_API GetCurrentProcess(void);
 OKW_IMPORT DWORD  OKW_API WaitForSingleObject(HANDLE, DWORD);
 

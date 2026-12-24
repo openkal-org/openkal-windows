@@ -26,6 +26,12 @@ without a window now, and so have the programs it starts.
 An interrupt typed at a console does not end the input of a program that takes requests over: the read that waited there
 goes on, where it reported the end of the input.
 
+An interrupt typed at a console is for the unit that was given its foreground (`KAL_SPAWN_FOREGROUND`,
+`kal_process_job_foreground`; clause 7.20) for as long as that has a program, as where a terminal has a foreground. The
+system says it to every program at the console, and the one that had given the foreground took it for a request to end
+itself: one that runs a command for a person ended a program that would have stopped what it does and gone on. Ctrl+Break,
+a console that closes and what another program asks (`kal_process_terminate`) are requests as before.
+
 ## What 0.24.6 adds (openkal 0.27.4)
 
 - **A unit that keeps its programs, listed, paused and handed over** (`src/process.cpp`, clause 7.26).

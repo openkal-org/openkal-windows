@@ -543,6 +543,73 @@ int make_unit(HANDLE& job, char (&narrow)[96]) {
 // The system's handle of a unit's word, or null.
 inline HANDLE unit_of(kal_job j) { return static_cast<HANDLE>(okw::unpack(okw::unit_word(j.h))); }
 
+// EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
+// wraps, so the word is never zero again once a request has arrived. The
+// routine runs on a context of the system's for each event, and events may
+// overlap, so the addition is atomic.
+kal_u32 g_stop_word = 0;
+long    g_taken_over = 0;    // the requests to end this program are counted, and do not end it
+void request_arrived() {
+    volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
+    if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
+    WakeByAddressAll(&g_stop_word);
+}
+
+// WHAT IS TYPED TO INTERRUPT IS FOR THE UNIT THAT HAS THE FOREGROUND (0.24.7, clause 7.20). A console has no foreground
+// group, and says Ctrl+C to every program at it. One that gave the foreground to a unit --- it runs a command for the
+// person, or is one that no image replaces --- took it for a request to end itself, and ended a program that does with
+// an interrupt what it does then: stops its command, and goes on. It is not such a request while the unit has a
+// program, which is read from the unit when the key comes; so nothing has to be taken back. Ctrl+Break, a console that
+// closes and what another program asks (clause 7.31) are requests as before.
+SRWLOCK_ g_given_lock{};
+HANDLE   g_given = nullptr;    // the unit's job, by a handle of this file's own
+
+bool foreground_is_given() {
+    JOB_ACCOUNTING_ a{};
+    AcquireSRWLockExclusive(&g_given_lock);
+    const bool given = g_given && QueryInformationJobObject(g_given, JobObjectBasicAccountingInformation_, &a, sizeof a, nullptr)
+                    && a.ActiveProcesses != 0;
+    ReleaseSRWLockExclusive(&g_given_lock);
+    return given;
+}
+// HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
+// the next routine, whose default is to end the program at once --- so the
+// word was set and the program was gone before anything could read it.
+// Measured: a console interrupt ended the program the word was armed in.
+//
+// Ctrl+C and Ctrl+Break are handled and the program continues. A console that
+// is closing, a user logging off and a system shutting down are recorded the
+// same way; for those this system ends the program shortly after the routine
+// returns, whatever it returns, which process.h states as a request that is
+// not a veto.
+//
+// THE TAKE-OVER RULE (0.17) HOLDS WITHOUT ANYTHING HERE: a program started
+// with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
+// installing a routine does not clear, so a request its starter declined
+// stays declined.
+BOOL OKW_API console_says(DWORD what) {
+    if (what == CTRL_C_EVENT_ && foreground_is_given()) return TRUE;
+    if (okw::atomic::load(&g_taken_over) == 0) return FALSE;
+    request_arrived();
+    return TRUE;
+}
+void hear_the_console() {
+    static long heard = 0;
+    if (okw::atomic::increment(&heard) == 1) SetConsoleCtrlHandler(console_says, TRUE);
+}
+void give_foreground(HANDLE unit) {
+    BOOL   mine = FALSE;    // the unit this program is in: it hears what that hears
+    HANDLE own  = nullptr;
+    if (IsProcessInJob(GetCurrentProcess(), unit, &mine) && mine) return;
+    if (!DuplicateHandle(GetCurrentProcess(), unit, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+    AcquireSRWLockExclusive(&g_given_lock);
+    const HANDLE before = g_given;
+    g_given = own;
+    ReleaseSRWLockExclusive(&g_given_lock);
+    if (before) CloseHandle(before);
+    hear_the_console();
+}
+
 // Whether `process' ended because a limited job it belongs to reached its limit. One that ended at a refusal may be
 // asked after before the context was told of it or looked: its unit ends then as it would have.
 bool ended_by_limit(HANDLE process) {
@@ -972,7 +1039,8 @@ int kal_process_spawn(const kal_spawn* how,
     if (keep && (how->job == nullptr || how->job->h != 0)) return kal_err_invalid;
     // THE TERMINAL'S FOREGROUND AND NONE AT ALL (0.26.3, clauses 7.20 and 7.21).
     // A console has no foreground group: a unit given the foreground may use it
-    // already, so the flag asks for nothing here but its unit. Without a
+    // already, so what the flag gives is what is typed to interrupt
+    // (`console_says'). Without a
     // controlling terminal is a start detached from the console; a console
     // handle among its streams could not be used by such a program, and is
     // refused, as the other refusals are, on every system alike.
@@ -1241,6 +1309,13 @@ int kal_process_spawn(const kal_spawn* how,
         record->job = job;
         record->gone = 0;
     }
+    // Given before it runs, where the terminal is what it reads, as on a system whose terminal has a foreground.
+    if (how->flags & KAL_SPAWN_FOREGROUND) {
+        const HANDLE input = (how->flags & KAL_SPAWN_NULL_IN) ? nullptr
+                           : streams && streams->in.h ? reinterpret_cast<HANDLE>(streams->in.h) : GetStdHandle(STD_INPUT_HANDLE);
+        DWORD mode = 0;
+        if (input && GetConsoleMode(input, &mode)) give_foreground(unit);
+    }
     if (bound || unit) ResumeThread(info.hThread);
     CloseHandle(info.hThread);
 
@@ -1344,9 +1419,6 @@ int kal_process_info(kal_process p, kal_u32 wanted, kal_program_info* out) {
 // of it is one request; `kal_process_terminate' looks for it, and ends a program
 // that has none.
 namespace {
-kal_u32 g_stop_word = 0;
-long    g_stop_armed = 0;
-
 // In the session's own namespace: the program's number and the moment it
 // started, so that a number given to another program later names nothing of it.
 bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
@@ -1362,31 +1434,6 @@ bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
     return true;
 }
 
-// HANDLED, AND THE PROGRAM CONTINUES (K3). Returning false passed the event to
-// the next routine, whose default is to end the program at once --- so the
-// word was set and the program was gone before anything could read it.
-// Measured: a console interrupt ended the program the word was armed in.
-//
-// Ctrl+C and Ctrl+Break are handled and the program continues. A console that
-// is closing, a user logging off and a system shutting down are recorded the
-// same way; for those this system ends the program shortly after the routine
-// returns, whatever it returns, which process.h states as a request that is
-// not a veto.
-//
-// THE TAKE-OVER RULE (0.17) HOLDS WITHOUT ANYTHING HERE: a program started
-// with Ctrl+C disabled (CREATE_NEW_PROCESS_GROUP) keeps that flag, which
-// installing a routine does not clear, so a request its starter declined
-// stays declined.
-void request_arrived() {
-    // EACH REQUEST IS COUNTED (openkal 0.25), and the count skips zero when it
-    // wraps, so the word is never zero again once a request has arrived. The
-    // routine runs on a context of the system's for each event, and events may
-    // overlap, so the addition is atomic.
-    volatile long* word = reinterpret_cast<volatile long*>(&g_stop_word);
-    if (okw::atomic::increment(word) == 0) (void)okw::atomic::increment(word);
-    WakeByAddressAll(&g_stop_word);
-}
-BOOL OKW_API stop_routine(DWORD) { request_arrived(); return TRUE; }
 void OKW_API stop_asked(LPVOID, unsigned char) { request_arrived(); }
 
 // The semaphore and the wait upon it last as long as the program. Without the
@@ -1403,8 +1450,8 @@ void hear_requests() {
 // Armed on the first enquiry, so that adding this operation changes nothing
 // for a program that does not use it.
 const kal_u32* kal_process_stop_requested(void) {
-    if (okw::atomic::increment(&g_stop_armed) == 1) {
-        SetConsoleCtrlHandler(stop_routine, TRUE);
+    if (okw::atomic::increment(&g_taken_over) == 1) {
+        hear_the_console();
         hear_requests();
     }
     return &g_stop_word;
@@ -1425,10 +1472,17 @@ int kal_process_end_as_requested(void) {
 // THE TERMINAL'S FOREGROUND (openkal 0.26.3, clause 7.20). A console has no
 // foreground group: every program attached to it reads and writes it, so what
 // the operation promises --- the unit may use the terminal --- holds without an
-// act. It still answers only for a terminal.
-int kal_process_job_foreground(kal_stream terminal, const kal_job*) {
+// act. What a unit is given is what is typed to interrupt (`console_says'), and
+// it has that for as long as it has a program: taking it back changes nothing.
+// It still answers only for a terminal.
+int kal_process_job_foreground(kal_stream terminal, const kal_job* unit) {
     DWORD mode = 0;
     if (!GetConsoleMode(reinterpret_cast<void*>(terminal.h), &mode)) return kal_err_invalid;
+    if (unit != nullptr) {
+        const HANDLE job = unit_of(*unit);
+        if (!job) return kal_err_invalid;
+        give_foreground(job);
+    }
     return kal_ok;
 }
 

@@ -1,7 +1,7 @@
 // A console is for the programs that are attached to it (0.24.7). Its stream is carried by no connection, for a copy of its
 // handle in another program is that program's own console or none (clause 7.22); and a program that has no console
 // opens no window on the person's desktop by starting one. What is typed there to interrupt ends no read of a program that
-// takes requests over.
+// takes requests over, and is for the unit that was given the foreground.
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -68,19 +68,118 @@ const child kReads{"reads", [](std::vector<std::string>) {
     return *asked == 0 ? 21 : n <= 0 ? 22 : line[0] == 'a' ? 20 : 23;
 }};
 
-int said_by_one_started(kal_dir volume, kal_uintptr flags) {
-    const std::vector<std::string> command = child_command("says");
+// The status of this program started again as that child, in a unit of its own where it is given the foreground.
+int status_of(std::string_view name, kal_dir volume, kal_uintptr flags, void (*meanwhile)(kal_process) = nullptr) {
+    const std::vector<std::string> command = child_command(name);
     std::vector<const char*> argv;
     std::vector<kal_uintptr> lens;
     for (const auto& a : command) { argv.push_back(a.c_str()); lens.push_back(a.size()); }
-    const kal_spawn how{ volume, volume, nullptr, nullptr, 0, flags | KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_OUT | KAL_SPAWN_NULL_ERR };
+    kal_job unit{};
+    const kal_spawn how{ volume, volume, flags & KAL_SPAWN_FOREGROUND ? &unit : nullptr, nullptr, 0, flags };
     kal_process program{};
     if (kal_process_spawn(&how, g_self, std::strlen(g_self), argv.data(), lens.data(), argv.size(), nullptr, nullptr, 0, nullptr, &program) != kal_ok) return -1;
+    if (meanwhile) meanwhile(program);
     int status = -2, terminated = 0;
     kal_process_wait(program, &status, &terminated);
     kal_close(kal_handle{ KAL_KIND_PROCESS, program.h });
+    if (unit.h) kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
     return status;
 }
+// Runs a command for a person as a shell does. 30, and 2 for each request it had itself meanwhile, and 1 where it has the
+// next one once that has ended.
+const child kGives{"gives", [](std::vector<std::string>) {
+    const auto* asked = static_cast<const volatile kal_u32*>(kal_process_stop_requested());
+    kal_dir volume{};
+    if (!locate_self(&volume) || status_of("reads", volume, KAL_SPAWN_FOREGROUND) != 20) return 29;
+    const kal_u32 meanwhile = *asked;
+    kal_stream_write(kal_stdout(), "alone", 5);
+    for (int i = 0; i < 500 && *asked == meanwhile; ++i) Sleep(20);
+    return 30 + 2 * static_cast<int>(meanwhile) + (*asked != meanwhile);
+}};
+
+// Starts that one, asks it to end when the case says so, and ends as it does.
+HANDLE the_word() { return CreateSemaphoreW(nullptr, 0, 1, L"Local\\openkal-test-the-word"); }
+const child kAsks{"asks", [](std::vector<std::string>) {
+    kal_process_stop_requested();    // what is typed is not for this one
+    kal_dir volume{};
+    if (!locate_self(&volume)) return 28;
+    return status_of("gives", volume, 0, [](kal_process one) {
+        WaitForSingleObject(the_word(), 20000);
+        if (kal_process_terminate(one) == kal_ok) kal_stream_write(kal_stdout(), "asked", 5);
+    });
+}};
+
+// A console with a person at it: a pseudo one, whose keys are typed by this program.
+class Person {
+public:
+    explicit Person(std::string_view starts) {
+        using Create = long (OKW_API*)(COORD_, HANDLE, HANDLE, DWORD, void**);
+        const HANDLE kernel = LoadLibraryW(L"kernel32.dll");
+        const auto create = reinterpret_cast<Create>(GetProcAddress(kernel, "CreatePseudoConsole"));
+        close_ = reinterpret_cast<Close>(GetProcAddress(kernel, "ClosePseudoConsole"));
+        if (!create || !close_) skip("this system makes no pseudo console");
+        if (GetProcAddress(LoadLibraryW(L"ntdll.dll"), "wine_get_version")) skip("keys written to wine's pseudo console interrupt nobody");
+        expect(fatal(CreatePipe(&keys_read_, &keys_, nullptr, 0) && CreatePipe(&shown_, &shown_write_, nullptr, 0)));
+        if (create(COORD_{80, 25}, keys_read_, shown_write_, 0, &console_) < 0) skip("no pseudo console could be made");
+        SetConsoleCtrlHandler(nullptr, FALSE);    // whoever started this may have it ignored, and so what this starts
+
+        STARTUPINFOEXW startup{};
+        startup.startup.cb = sizeof startup;
+        startup.startup.dwFlags = STARTF_USESTDHANDLES;    // of none: those of the console, and not this program's
+        unsigned char room[256];
+        unsigned long long size = sizeof room;
+        startup.lpAttributeList = room;
+        expect(fatal(InitializeProcThreadAttributeList(static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room), 1, 0, &size)));
+        expect(fatal(UpdateProcThreadAttribute(static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room), 0, kPseudoConsole, console_, sizeof console_, nullptr, nullptr)));
+        std::wstring line;
+        for (const auto& word : child_command(starts)) {
+            line += L'"';
+            for (const char c : word) line += static_cast<wchar_t>(static_cast<unsigned char>(c));
+            line += L"\" ";
+        }
+        expect(fatal(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.startup, &program_)));
+    }
+    Person(const Person&) = delete;
+    ~Person() {
+        TerminateProcess(program_.hProcess, 1);
+        for (const HANDLE h : {program_.hProcess, program_.hThread, keys_, shown_})
+            if (h) CloseHandle(h);
+        if (console_) close_(console_);
+        for (const HANDLE h : {keys_read_, shown_write_})
+            if (h) CloseHandle(h);
+    }
+    // Waits until the program says so, and a moment more, until it waits itself.
+    bool is_told(std::string_view text) {
+        for (int i = 0; i < 500 && said_.find(text) == said_.npos; ++i) {
+            DWORD there = 0, n = 0;
+            char piece[256];
+            if (PeekNamedPipe(shown_, nullptr, 0, nullptr, &there, nullptr) && there != 0 && ReadFile(shown_, piece, sizeof piece, &n, nullptr)) said_.append(piece, n);
+            else Sleep(20);
+        }
+        Sleep(200);
+        return said_.find(text) != said_.npos;
+    }
+    void types(std::string_view text) {
+        DWORD n = 0;
+        WriteFile(keys_, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
+        Sleep(500);
+    }
+    int ends() {
+        if (WaitForSingleObject(program_.hProcess, 20000) != 0) return -1;
+        DWORD status = 0;
+        GetExitCodeProcess(program_.hProcess, &status);
+        return static_cast<int>(status);
+    }
+    const std::string& said() const { return said_; }
+
+private:
+    using Close = void (OKW_API*)(void*);
+    Close               close_ = nullptr;
+    HANDLE              keys_read_ = nullptr, keys_ = nullptr, shown_ = nullptr, shown_write_ = nullptr;
+    void*               console_ = nullptr;
+    PROCESS_INFORMATION program_{};
+    std::string         said_;
+};
 
 }  // namespace
 
@@ -116,60 +215,29 @@ UTest a_consoles_stream_is_carried_by_no_connection{"a_consoles_stream_is_carrie
     FreeConsole();
 }};
 
-// The console is a pseudo one, whose keys are typed by this program.
 UTest an_interrupt_ends_no_read{"an_interrupt_ends_no_read", [] {
-    using Create = long (OKW_API*)(COORD_, HANDLE, HANDLE, DWORD, void**);
-    using Close  = void (OKW_API*)(void*);
-    const HANDLE kernel = LoadLibraryW(L"kernel32.dll");
-    const auto create = reinterpret_cast<Create>(GetProcAddress(kernel, "CreatePseudoConsole"));
-    const auto close  = reinterpret_cast<Close>(GetProcAddress(kernel, "ClosePseudoConsole"));
-    if (!create || !close) skip("this system makes no pseudo console");
-    if (GetProcAddress(LoadLibraryW(L"ntdll.dll"), "wine_get_version")) skip("keys written to wine's pseudo console interrupt nobody");
-    HANDLE keys_read = nullptr, keys = nullptr, shown = nullptr, shown_write = nullptr;
-    expect(fatal(CreatePipe(&keys_read, &keys, nullptr, 0) && CreatePipe(&shown, &shown_write, nullptr, 0)));
-    void* console = nullptr;
-    if (create(COORD_{80, 25}, keys_read, shown_write, 0, &console) < 0) skip("no pseudo console could be made");
-    SetConsoleCtrlHandler(nullptr, FALSE);    // whoever started this may have it ignored, and so what this starts
+    Person person{"reads"};
+    expect(person.is_told("ready")) << person.said();
+    person.types("\x03");
+    person.types("a\r");
+    const int status = person.ends();
+    expect(status == 20) << status;
+}};
 
-    STARTUPINFOEXW startup{};
-    startup.startup.cb = sizeof startup;
-    startup.startup.dwFlags = STARTF_USESTDHANDLES;    // of none: those of the console, and not this program's
-    unsigned char room[256];
-    unsigned long long size = sizeof room;
-    startup.lpAttributeList = room;
-    expect(fatal(InitializeProcThreadAttributeList(static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room), 1, 0, &size)));
-    expect(fatal(UpdateProcThreadAttribute(static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room), 0, kPseudoConsole, console, sizeof console, nullptr, nullptr)));
-    std::wstring line;
-    for (const auto& word : child_command("reads")) {
-        line += L'"';
-        for (const char c : word) line += static_cast<wchar_t>(static_cast<unsigned char>(c));
-        line += L"\" ";
-    }
-    PROCESS_INFORMATION program{};
-    expect(fatal(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.startup, &program)));
-    const auto type = [&](std::string_view text) { DWORD n = 0; WriteFile(keys, text.data(), static_cast<DWORD>(text.size()), &n, nullptr); };
-    std::string all;
-    for (int i = 0; i < 500 && all.find("ready") == all.npos; ++i) {
-        DWORD there = 0, n = 0;
-        char piece[256];
-        if (PeekNamedPipe(shown, nullptr, 0, nullptr, &there, nullptr) && there != 0 && ReadFile(shown, piece, sizeof piece, &n, nullptr)) all.append(piece, n);
-        else Sleep(20);
-    }
-    expect(all.find("ready") != all.npos) << all;
-    Sleep(200);
-    type("\x03");
-    Sleep(500);
-    type("a\r");
-    expect(WaitForSingleObject(program.hProcess, 10000) == 0) << "it has its line";
-    DWORD status = 0;
-    GetExitCodeProcess(program.hProcess, &status);
-    expect(status == 20u) << status;
-    TerminateProcess(program.hProcess, 1);
-    for (const HANDLE h : {program.hProcess, program.hThread, keys}) CloseHandle(h);
-    CloseHandle(shown);
-    close(console);
-    CloseHandle(keys_read);
-    CloseHandle(shown_write);
+UTest an_interrupt_is_for_the_unit_in_the_foreground{"an_interrupt_is_for_the_unit_in_the_foreground", [] {
+    const HANDLE word = the_word();
+    Person person{"asks"};
+    expect(person.is_told("ready")) << person.said();
+    person.types("\x03");
+    // What another program asks is a request to the one it names, whoever has the foreground.
+    ReleaseSemaphore(word, 1, nullptr);
+    expect(person.is_told("asked")) << person.said();
+    person.types("a\r");
+    expect(person.is_told("alone")) << person.said();
+    person.types("\x03");
+    const int status = person.ends();
+    expect(status == 33) << status;
+    CloseHandle(word);
 }};
 
 UTest a_program_without_a_console_opens_no_window{"a_program_without_a_console_opens_no_window", [] {
@@ -178,8 +246,9 @@ UTest a_program_without_a_console_opens_no_window{"a_program_without_a_console_o
     FreeConsole();
     expect(fatal(console_here() == kNone));
     // What it starts has a console, for its own programs, that nobody sees; one without a terminal has none.
-    const int started = said_by_one_started(volume, 0);
+    constexpr kal_uintptr kNoStreams = KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_OUT | KAL_SPAWN_NULL_ERR;
+    const int started = status_of("says", volume, kNoStreams);
     expect(started == kUnseen) << started;
-    const int without = said_by_one_started(volume, KAL_SPAWN_NO_TERMINAL);
+    const int without = status_of("says", volume, kNoStreams | KAL_SPAWN_NO_TERMINAL);
     expect(without == kNone) << without;
 }};
