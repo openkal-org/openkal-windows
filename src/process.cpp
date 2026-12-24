@@ -1204,7 +1204,17 @@ int kal_process_spawn(const kal_spawn* how,
     const bool grants = how->grants != nullptr;
     // A start that grants places the streams as one that is given them does:
     // what it places is named in the list, and nothing else crosses.
-    if (grants || null_at != 0 || (streams && (streams->in.h || streams->out.h || streams->err.h))) {
+    // Zero streams mean inherit. A GUI-subsystem child does not receive
+    // redirected standard handles through console inheritance. Place them
+    // through the same restricted handle list as explicitly supplied streams.
+    const auto redirected = [](DWORD which) {
+        const HANDLE h = GetStdHandle(which);
+        if (h == nullptr || h == INVALID_HANDLE_VALUE) return false;
+        const DWORD kind = GetFileType(h);
+        return kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK;
+    };
+    if (grants || null_at != 0 || (streams && (streams->in.h || streams->out.h || streams->err.h))
+        || redirected(STD_INPUT_HANDLE) || redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE)) {
         auto placed = [&](kal_uintptr flag, kal_uintptr stream, DWORD standard) -> HANDLE {
             if (null_at & flag) return device.h;
             return stream ? reinterpret_cast<void*>(stream) : GetStdHandle(standard);
