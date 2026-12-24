@@ -53,6 +53,29 @@ bool overlapped_once(void* h, void* buf, DWORD want, bool write,
     return ok;
 }
 
+// AN INTERRUPT IS NOT THE END OF WHAT IS TYPED (0.24.7). Ctrl-C ends the read that waits at a console with no bytes and
+// no failure, as Ctrl-Z at the beginning of a line does, which is the end. The object manager's own read tells the two
+// apart: the interrupted one answers STATUS_ALERTED, which `ReadFile' reports as success and says nothing of. A program
+// that takes no request over is ended by the interrupt meanwhile; one that does reads on, as a read on the other two
+// systems does.
+bool read_once(void* h, void* buf, DWORD want, DWORD* got, DWORD* err) {
+    DWORD mode = 0;
+    if (!GetConsoleMode(h, &mode)) {
+        const bool ok = ReadFile(h, buf, want, got, nullptr) != 0;
+        if (!ok) *err = GetLastError();
+        return ok;
+    }
+    for (;;) {
+        okw::io_status_block done{};
+        const long r = okw::NtReadFile(h, nullptr, nullptr, nullptr, &done, buf, want, nullptr, nullptr);
+        if (r == okw::status_alerted) continue;
+        *got = static_cast<DWORD>(done.information);
+        if (okw::ok(r)) return true;
+        *err = okw::RtlNtStatusToDosError(r);
+        return false;
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -187,9 +210,8 @@ kal_intptr kal_stream_read(kal_stream s, void* buf, kal_uintptr len) {
     const bool own = own_transfer(h, socket);
     const bool ok = own
         ? overlapped_once(h, buf, want, false, &got, &err)
-        : ReadFile(h, buf, want, &got, nullptr) != 0;
+        : read_once(h, buf, want, &got, &err);
     if (!ok) {
-        if (!own) err = GetLastError();
         // The end of a pipe whose other side has gone is the end of input, and
         // this environment reports it as a failure. A caller that could not
         // tell the two apart would treat every completed transfer as broken.

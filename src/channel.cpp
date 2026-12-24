@@ -212,6 +212,13 @@ int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* ha
         words[i] = static_cast<kal_u32>(handles[i].kind);
         // Only a kept unit is carried (openkal 0.27.4, clause 7.26).
         if (handles[i].kind == KAL_KIND_JOB && !okw::kept_unit(handles[i].h)) return kal_err_not_supported;
+        // A CONSOLE'S STREAM IS CARRIED BY NO CONNECTION (0.24.7). Its handle is good for the programs attached to that
+        // console. In another program a copy of it is that program's own console, or invalid, and a copy is all that can
+        // cross: what the receiver wrote was shown nowhere, and nothing said so. Clause 7.22 promises the same resource,
+        // so the send is refused, and the caller knows that whoever is at the console has to read and write it.
+        DWORD mode = 0;
+        if ((handles[i].kind == KAL_KIND_STREAM || handles[i].kind == KAL_KIND_STREAM_OWNED) && GetConsoleMode(sources[i], &mode))
+            return kal_err_not_supported;
         if (handles[i].kind != KAL_KIND_DIR) continue;
         const okw_u32 rights = okw::rights::of(sources[i]);
         // What is reached is recorded in a file of the sender's, which nothing carries.

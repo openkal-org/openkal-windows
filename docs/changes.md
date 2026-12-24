@@ -15,6 +15,17 @@ A program that ends by itself at the refused allocation is reported as ended for
 also where it is waited for before the job's report was read: the job's peak says it. The record that was read for it
 before (`ViolationLimitFlags`) is of notification limits alone.
 
+A console's stream is carried by no connection (`kal_conn_send`, `kal_event_send`: `kal_err_not_supported`, and nothing
+is sent; clause 7.22). It arrived as a handle that was the receiver's own console or none, and what was written there was
+shown nowhere.
+
+A program without a console opens no window by starting another. The system gives a console program whose starter has no
+console one of its own, with a window: each program a service started appeared on the person's desktop. It has a console
+without a window now, and so have the programs it starts.
+
+An interrupt typed at a console does not end the input of a program that takes requests over: the read that waited there
+goes on, where it reported the end of the input.
+
 ## What 0.24.6 adds (openkal 0.27.4)
 
 - **A unit that keeps its programs, listed, paused and handed over** (`src/process.cpp`, clause 7.26).

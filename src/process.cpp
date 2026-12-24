@@ -1177,6 +1177,11 @@ int kal_process_spawn(const kal_spawn* how,
         // escape the job before the job holds it.
         DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit ? 0x4u /* CREATE_SUSPENDED */ : 0u)
                        | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u);
+        // A PROGRAM WITHOUT A CONSOLE OPENS NO WINDOW BY STARTING ONE (0.24.7). The system gives a console program its
+        // starter's console, and where that has none, one of its own with a window: a service started without a terminal
+        // (clause 7.21) put a window on the person's desktop with each program it started. What it starts has a console
+        // without a window instead, which the programs started from there have as well, by whatever means.
+        if (!no_terminal && GetConsoleCP() == 0) creation |= CREATE_NO_WINDOW;
         BOOL  inherit_handles = FALSE;
         if (window.count > 0 && attrs.build(window)) {
             startup.cb = sizeof(STARTUPINFOEXW);

@@ -32,6 +32,7 @@ FlushInstructionCache
 FlushViewOfFile
 FreeEnvironmentStringsW
 GetCommandLineW
+GetConsoleCP
 GetConsoleMode
 GetConsoleScreenBufferInfo
 GetCurrentDirectoryW
