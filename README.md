@@ -8,7 +8,7 @@ functions are declared in `src/win32.h` and bound by `port/*.def`, so a C librar
 openkal = "^0.27.4"
 
 [target.'cfg(windows)'.dependencies]
-openkal-windows = "^0.24.6"
+openkal-windows = "^0.24.7"
 ```
 
 Every interface of openkal but `openkal.space` is provided, on `x86_64` and `aarch64`, with the GNU and the MSVC ABI.
