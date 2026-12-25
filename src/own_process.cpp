@@ -19,4 +19,6 @@ const int okw_process_is_its_own = 0;
 }
 #if !defined(_MSC_VER)
 extern "C" [[gnu::weak, gnu::alias("okw_process_is_its_own")]] const int openkal_process_lent;
+// The program's own word, where what it is composed with has defined the other.
+extern "C" [[gnu::weak, gnu::alias("okw_process_is_its_own")]] const int openkal_process_own;
 #endif

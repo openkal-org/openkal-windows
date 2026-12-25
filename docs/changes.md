@@ -6,7 +6,8 @@ Newest first, as the README kept them before it was shortened; the README states
 
 A program of this system that uses a library written above openkal states so by defining
 `openkal_process_lent` (openkal 0.27.5, clause 10.2), and the process stays as it arranged it (`src/lent.h`,
-`KAL_PROCESS_PROP_LENT`). A program that states nothing is as before.
+`KAL_PROCESS_PROP_LENT`). A program that states nothing is as before, and so is one that defines `openkal_process_own`:
+the program's own word stands over that of what it is composed with.
 
 - **Faults and the console** keep the treatment they have, and the memory priority is not changed.
 - **Directories.** The first is the one the program works in whenever a name beneath it is used. None is held, the
@@ -28,6 +29,10 @@ holder of a shared lock was refused the exclusive one by its own, two locks were
 nor a part of one, so a program that locks as SQLite does could read a file and never write it. Whether a lock would be
 granted is answered (`KAL_LOCK_ASK`, `KAL_FS_PROP_LOCK_ASK`). A transfer at an offset within a range the same file has
 locked is made; it goes through a second handle, which the system took for another holder.
+
+Corrected: a link is not made at a name that is there already (`kal_err_exists`, `src/fs.cpp`). The node decides
+whether a link was made, since this system reports a failure for one that was; a link that had been there before was
+taken for the one asked for, and went on leading where it led.
 
 ## What 0.24.7 corrects
 

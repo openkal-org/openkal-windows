@@ -5,6 +5,9 @@
 extern "C" const int okw_process_is_its_own;
 #if defined(_MSC_VER)
 #pragma comment(linker, "/alternatename:openkal_process_lent=okw_process_is_its_own")
+#pragma comment(linker, "/alternatename:openkal_process_own=okw_process_is_its_own")
 #endif
 
-bool okw::lent() { return openkal_process_lent != okw_process_is_its_own; }
+bool okw::lent() {
+    return openkal_process_lent != okw_process_is_its_own && openkal_process_own == okw_process_is_its_own;
+}

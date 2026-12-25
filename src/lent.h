@@ -4,7 +4,9 @@
 // it before the program begins. A program of this system that opens an image has one that is
 // that program's: how a fault is treated, the directory it works in and its named values are
 // what the program made them, and it changes them when it likes. Such a program defines
-// `openkal_process_lent' (process.h), and whatever is arranged for a process asks here first.
+// `openkal_process_lent' (process.h), or what it is composed with does for every program it is
+// put in; one written above openkal says then that its process is its own by
+// `openkal_process_own', which stands over it. Whatever is arranged for a process asks here first.
 #pragma once
 #include "handle.h"
 #include <openkal/process.h>
