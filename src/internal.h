@@ -27,6 +27,9 @@ inline constexpr okw_uptr kMessageConn = okw_uptr{1} << 63;
 inline bool message_conn(okw_uptr h) { return (h & kMessageConn) != 0; }
 inline okw_uptr conn_word(okw_uptr h) { return h & ~kMessageConn; }
 
+// observe.cpp: the calling context keeps enough of its stack for an exhausted one to be reported.
+void keep_stack_for_a_report();
+
 }  // namespace okw
 
 extern "C" {
