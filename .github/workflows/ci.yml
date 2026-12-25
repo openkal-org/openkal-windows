@@ -256,6 +256,18 @@ jobs:
           esac
           mcpp toolchain list
 
+      # THE OLDEST openkal THE MANIFEST ACCEPTS: a platform names the one a build holds, so this
+      # package is built over that one as well as over the specification as it is written today.
+      - name: Over the oldest openkal the manifest accepts
+        run: |
+          set -euo pipefail
+          oldest=$(tr -d '\r' < mcpp.toml | sed -nE 's/^openkal = "\^([0-9.]+)"$/\1/p')
+          test -n "$oldest"
+          cp mcpp.toml "$RUNNER_TEMP/as-committed.toml"
+          sed "s|^openkal = .*$|openkal = \"=$oldest\"|" "$RUNNER_TEMP/as-committed.toml" > mcpp.toml
+          mcpp build
+          mv "$RUNNER_TEMP/as-committed.toml" mcpp.toml
+
       - uses: ./.github/actions/mtest
 
       - name: Every interface, every kind of examination
