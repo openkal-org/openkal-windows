@@ -1044,10 +1044,15 @@ int kal_process_spawn(const kal_spawn* how,
     // controlling terminal is a start detached from the console; a console
     // handle among its streams could not be used by such a program, and is
     // refused, as the other refusals are, on every system alike.
+    // The foreground is given by hearing the console in this program's place, which is a
+    // treatment of the process: not in another's (0.24.8), where it is not claimed.
     const bool no_terminal = (how->flags & KAL_SPAWN_NO_TERMINAL) != 0;
-    if ((how->flags & KAL_SPAWN_FOREGROUND) && how->job == nullptr) return kal_err_invalid;
+    if (how->flags & KAL_SPAWN_FOREGROUND) {
+        if (no_terminal) return kal_err_invalid;
+        if (okw::lent()) return kal_err_not_supported;
+        if (how->job == nullptr) return kal_err_invalid;
+    }
     if (no_terminal) {
-        if (how->flags & KAL_SPAWN_FOREGROUND) return kal_err_invalid;
         if (how->job != nullptr && how->job->h != 0) return kal_err_invalid;
         const kal_uintptr null_at[3] = { KAL_SPAWN_NULL_IN, KAL_SPAWN_NULL_OUT, KAL_SPAWN_NULL_ERR };
         const kal_uintptr given[3] = { streams ? streams->in.h : 0, streams ? streams->out.h : 0,
@@ -1060,9 +1065,6 @@ int kal_process_spawn(const kal_spawn* how,
             if (h != nullptr && GetConsoleMode(h, &mode)) return kal_err_invalid;
         }
     }
-    // The foreground is given by hearing the console in this program's place, which is a
-    // treatment of the process: not in another's (0.24.8), where it is not claimed.
-    if ((how->flags & KAL_SPAWN_FOREGROUND) && okw::lent()) return kal_err_not_supported;
     const kal_uintptr preference = how->flags & preferences;
     if (preference & (preference - 1)) return kal_err_invalid;
     // THE GRANTS (0.23): each a directory this program holds, and a name that
@@ -1481,9 +1483,9 @@ int kal_process_end_as_requested(void) {
 // it has that for as long as it has a program: taking it back changes nothing.
 // It still answers only for a terminal.
 int kal_process_job_foreground(kal_stream terminal, const kal_job* unit) {
+    if (okw::lent()) return kal_err_not_supported;
     DWORD mode = 0;
     if (!GetConsoleMode(reinterpret_cast<void*>(terminal.h), &mode)) return kal_err_invalid;
-    if (okw::lent()) return kal_err_not_supported;
     if (unit != nullptr) {
         const HANDLE job = unit_of(*unit);
         if (!job) return kal_err_invalid;

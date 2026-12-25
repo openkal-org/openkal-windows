@@ -599,10 +599,12 @@ jobs:
           #   __libc_start_main, main           the hand-over, undefined here by
           #     construction.
           #   kal_*, _ZN3okw*                   the interface and this package.
+          #   openkal_process_lent              what the program states of its
+          #     process (clause 10.2), a constant whose default is this package's.
           #   __chkstk_ms, __udivti3, ...       the compiler's own support
           #     routines, which are in the compiler's library and not in a C
           #     runtime.
-          permitted='^(__imp_[A-Za-z0-9_]+|Nt[A-Za-z]+|Rtl[A-Za-z]+|WaitOnAddress|WakeByAddress(All|Single)|memcpy|memmove|memset|memcmp|__libc_start_main|main|kal_[a-z_]+|okw_[a-z_]+|_ZN3okw.*|_*chkstk[a-z_]*|__udiv[a-z0-9]*|__umod[a-z0-9]*|__divti3|__modti3|_GLOBAL_OFFSET_TABLE_)$'
+          permitted='^(__imp_[A-Za-z0-9_]+|Nt[A-Za-z]+|Rtl[A-Za-z]+|WaitOnAddress|WakeByAddress(All|Single)|memcpy|memmove|memset|memcmp|__libc_start_main|main|kal_[a-z_]+|okw_[a-z_]+|openkal_process_lent|_ZN3okw.*|_*chkstk[a-z_]*|__udiv[a-z0-9]*|__umod[a-z0-9]*|__divti3|__modti3|_GLOBAL_OFFSET_TABLE_)$'
           bad=0
           for s in $(nm --undefined-only $objs | awk '{print $2}' | sort -u); do
             [ -n "$s" ] || continue
