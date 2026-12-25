@@ -65,6 +65,7 @@ inline void* unpack(okw_uptr w) {
     if (w == 0) return nullptr;
     const okw_uptr low = w & 0xffffffffu;
     if (low == 0) return reinterpret_cast<void*>(w);    // carried without a generation
+    if ((low & 3u) == 2u) return nullptr;               // a directory that is named and not held (lent.h)
     void* h = reinterpret_cast<void*>(low - 1u);
     if (!within_bound(h)) return reinterpret_cast<void*>(w);
     if ((static_cast<unsigned>(w >> 32) & kGenerationMask)

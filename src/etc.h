@@ -10,9 +10,14 @@ namespace okw::etc {
 // logon names none or it cannot be made; the table is then as it was before.
 void* open();
 
+// What the directory `dir' holds, brought up to date where it has not been of late.
+void bring_up_to_date(void* dir);
+
 // Called by an operation of openkal.fs before it names something beneath
 // `root'. Where `root' is the directory `open' gave, what it holds is brought
-// up to date first; for any other directory this is one comparison.
+// up to date first; for any other directory this is one comparison. In another's
+// process (0.24.8) no handle of it is kept, and it is brought up to date where it
+// is opened for an operation (fs.cpp, `open_named').
 void before(void* root);
 
 }  // namespace okw::etc

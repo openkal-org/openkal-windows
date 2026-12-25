@@ -2,6 +2,19 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.8 adds (openkal 0.27.5)
+
+A program of this system that uses a library written above openkal states so by defining
+`openkal_process_lent` (openkal 0.27.5, clause 10.2), and the process stays as it arranged it (`src/lent.h`,
+`KAL_PROCESS_PROP_LENT`). A program that states nothing is as before.
+
+- **Faults and the console** keep the treatment they have, and the memory priority is not changed.
+- **Directories.** The first is the one the program works in whenever a name beneath it is used. None is held, the
+  volumes included (`src/lent.h`): a directory the program has left can be removed, and a volume taken out. Each
+  operation upon one of them opens it.
+- **Named values** are those the program has when one is asked for.
+- **Not claimed:** requests to end, the console's foreground, samples and touches, the report of a fault.
+
 ## What 0.24.7 corrects
 
 A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to

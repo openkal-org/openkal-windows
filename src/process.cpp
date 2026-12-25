@@ -2,6 +2,7 @@
 #include "internal.h"
 #include "handle.h"
 #include "rights.h"
+#include "lent.h"
 #include <openkal/env.h>
 #include <openkal/process.h>
 #include <openkal/memory.h>
@@ -108,12 +109,12 @@ bool same_directory(HANDLE dir, const wchar_t* name) {
 wchar_t lower(wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + 32) : c; }
 
 // `out' holds kMaxName characters. Returns the length written, 0 on failure.
-okw_uptr given_name(HANDLE dir, wchar_t* out) {
+okw_uptr given_name(kal_dir at_start, HANDLE dir, wchar_t* out) {
     // Step 1: a preopen, by its own name.
     for (kal_uintptr i = 0; i < kal_fs_preopen_count(); ++i) {
         kal_dir d{}; char name[1024]; kal_uintptr len = 0;
         if (kal_fs_preopen(i, &d, name, sizeof name, &len) != kal_ok || len == 0 || len >= sizeof name) continue;
-        if (okw::unpack(d.h) != dir) continue;
+        if (d.h != at_start.h) continue;
         const okw_uptr n = utf8_to_wide(name, len, out, okw::kMaxName);
         if (n && same_directory(dir, out)) return n;
         break;
@@ -126,7 +127,7 @@ okw_uptr given_name(HANDLE dir, wchar_t* out) {
     // Step 2: within the working directory, by its name and the rest.
     kal_dir work{}; char wname[1024]; kal_uintptr wlen = 0;
     if (kal_fs_preopen(0, &work, wname, sizeof wname, &wlen) == kal_ok && wlen > 0 && wlen < sizeof wname) {
-        HANDLE wh = okw::unpack(work.h);
+        const okw::directory wh(work.h);
         // On the stack, as every name buffer of this implementation: a
         // thread-local one is emulated TLS under mingw (__emutls_get_address),
         // which the implementation must not reference.
@@ -841,7 +842,7 @@ struct granting {
         grants = g;
         const HANDLE self = GetCurrentProcess();
         for (kal_uintptr i = 0; i < n; ++i) {
-            void* src = okw::unpack(g[i].dir.h);
+            const okw::directory src(g[i].dir.h);
             if (!DuplicateHandle(self, src, self, &dup[i], 0, TRUE, DUPLICATE_SAME_ACCESS))
                 return okw::translate_win32(GetLastError());
             count = i + 1;
@@ -1019,8 +1020,7 @@ int kal_process_spawn(const kal_spawn* how,
                       const kal_spawn_streams* streams,
                       kal_process* out) {
     if (how == nullptr || out == nullptr) return kal_err_invalid;
-    void* dir = okw::unpack(how->base.h);
-    void* run = okw::unpack(how->work.h);
+    const okw::directory dir(how->base.h), run(how->work.h);
     if (!dir || !run) return kal_err_invalid;
     if (!okw::acceptable(path, path_len)) return kal_err_invalid;
     constexpr kal_uintptr nulls = KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_OUT | KAL_SPAWN_NULL_ERR;
@@ -1060,6 +1060,9 @@ int kal_process_spawn(const kal_spawn* how,
             if (h != nullptr && GetConsoleMode(h, &mode)) return kal_err_invalid;
         }
     }
+    // The foreground is given by hearing the console in this program's place, which is a
+    // treatment of the process: not in another's (0.24.8), where it is not claimed.
+    if ((how->flags & KAL_SPAWN_FOREGROUND) && okw::lent()) return kal_err_not_supported;
     const kal_uintptr preference = how->flags & preferences;
     if (preference & (preference - 1)) return kal_err_invalid;
     // THE GRANTS (0.23): each a directory this program holds, and a name that
@@ -1068,7 +1071,7 @@ int kal_process_spawn(const kal_spawn* how,
     if (how->grant_count > kMaxGrants) return kal_err_invalid;
     for (kal_uintptr i = 0; i < how->grant_count; ++i) {
         const kal_preopen& g = how->grants[i];
-        if (!okw::unpack(g.dir.h)) return kal_err_invalid;
+        if (!okw::is_open_directory(g.dir.h)) return kal_err_invalid;
         if (g.len >= okw::kMaxName || (g.len > 0 && g.name == nullptr)) return kal_err_invalid;
         for (kal_uintptr c = 0; c < g.len; ++c) if (g.name[c] == '\0') return kal_err_invalid;
     }
@@ -1127,7 +1130,7 @@ int kal_process_spawn(const kal_spawn* how,
         ~releaser() { if (p) kal_free(p, sizeof(scratch), alignof(scratch)); }
     } guard{ work };
     wchar_t* image = work->image;
-    const okw_uptr n = given_name(dir, image);
+    const okw_uptr n = given_name(how->base, dir, image);
     if (n == 0 || n >= okw::kMaxName - 2) return n == 0 ? okw::translate_win32(GetLastError()) : kal_err_invalid;
     okw_uptr at = n;
     if (image[at - 1] != L'\\') image[at++] = L'\\';
@@ -1141,7 +1144,7 @@ int kal_process_spawn(const kal_spawn* how,
 
     // The same naming the image's directory has, upon the other directory.
     wchar_t* cwd = work->cwd;
-    if (given_name(run, cwd) == 0) return okw::translate_win32(GetLastError());
+    if (given_name(how->work, run, cwd) == 0) return okw::translate_win32(GetLastError());
 
     // The vector, unaltered, including its first element.
     wchar_t* line = work->line;
@@ -1448,8 +1451,10 @@ void hear_requests() {
 }  // namespace
 
 // Armed on the first enquiry, so that adding this operation changes nothing
-// for a program that does not use it.
+// for a program that does not use it. Never in another's process (0.24.8): how
+// a request to end is treated is that program's.
 const kal_u32* kal_process_stop_requested(void) {
+    if (okw::lent()) return nullptr;
     if (okw::atomic::increment(&g_taken_over) == 1) {
         hear_the_console();
         hear_requests();
@@ -1478,6 +1483,7 @@ int kal_process_end_as_requested(void) {
 int kal_process_job_foreground(kal_stream terminal, const kal_job* unit) {
     DWORD mode = 0;
     if (!GetConsoleMode(reinterpret_cast<void*>(terminal.h), &mode)) return kal_err_invalid;
+    if (okw::lent()) return kal_err_not_supported;
     if (unit != nullptr) {
         const HANDLE job = unit_of(*unit);
         if (!job) return kal_err_invalid;
@@ -1871,12 +1877,14 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_USAGE | KAL_PROCESS_PROP_JOB_LIMIT_HARD : 0u)   // 0.16
   | (keeps_job_memory() ? KAL_PROCESS_PROP_JOB_CPU : 0u)   // 0.24.3 (openkal 0.27.2)
   | KAL_PROCESS_PROP_BOUND_LIFETIME    // K5: a job that ends with this program
-  | KAL_PROCESS_PROP_STOP_REQUESTED    // K3: the routine handles, and the word is read
+  // 0.24.8 (openkal 0.27.5): another's process, whose treatment of the console is kept
+  | (okw::lent() ? KAL_PROCESS_PROP_LENT
+                 : KAL_PROCESS_PROP_STOP_REQUESTED    // K3: the routine handles, and the word is read
+                 | KAL_PROCESS_PROP_FOREGROUND)       // 0.26.3: a console has no foreground to give
   | KAL_PROCESS_PROP_TERMINATE_ASKS    // 0.24.6 (openkal 0.27.4): through the semaphore a listening program makes
   | KAL_PROCESS_PROP_OPEN_ID
   | KAL_PROCESS_PROP_ONE_STRING     // 0.17.1: a program here receives one string
   | KAL_PROCESS_PROP_NULL_STREAMS    // 0.22: `NUL' at a position
-  | KAL_PROCESS_PROP_FOREGROUND      // 0.26.3: a console has no foreground to give
   | KAL_PROCESS_PROP_NO_TERMINAL     // 0.26.3: detached from the console
   | KAL_PROCESS_PROP_UNIT_HELD       // 0.26.3: a job is never left (no breakaway is allowed)
   | KAL_PROCESS_PROP_KEEP_UNIT | KAL_PROCESS_PROP_JOB_MEMBERS   // 0.24.6 (openkal 0.27.4)

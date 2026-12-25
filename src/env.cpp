@@ -1,4 +1,5 @@
 #include "win.h"
+#include "lent.h"
 #include <openkal/env.h>
 #include <openkal/abort.h>
 #include <openkal/memory.h>   // the tables are sized by what the environment holds
@@ -74,7 +75,7 @@ void prepare() {
 void fill() {
     int count = 0;
     wchar_t** parts = CommandLineToArgvW(GetCommandLineW(), &count);
-    wchar_t* block = GetEnvironmentStringsW();
+    wchar_t* block = okw::lent() ? nullptr : GetEnvironmentStringsW();   // read when asked (`values_now')
 
     // Measured first: the elements of each vector, and the units of both. A
     // unit of this system's encoding is at most three bytes of the caller's.
@@ -162,17 +163,46 @@ bool same(const char* a, okw_uptr alen, const char* b, okw_uptr blen) {
     return true;
 }
 
-}  // namespace
+// THE VALUES AS THEY ARE, IN ANOTHER'S PROCESS (0.24.8): the program changes its named values,
+// and an image it opened afterwards --- or asked of again --- is told what they are then. What
+// the system gives is a copy of all of them, so each question reads one of its own.
+struct values_now {
+    wchar_t* block = GetEnvironmentStringsW();
+    const wchar_t* at = block;
+    values_now() = default;
+    values_now(const values_now&) = delete;
+    ~values_now() { if (block) FreeEnvironmentStringsW(block); }
+    // The next variable and its length; null after the last.
+    const wchar_t* next(int& length) {
+        while (at != nullptr && *at != 0) {
+            const wchar_t* const entry = at;
+            length = wide_length(entry);
+            at += length + 1;
+            if (entry[0] != L'=') return entry;
+        }
+        return nullptr;
+    }
+};
 
-extern "C" {
+int name_length(const wchar_t* entry, int length) {
+    int n = 0;
+    while (n < length && entry[n] != L'=') ++n;
+    return n;
+}
 
-kal_uintptr kal_env_arg_count(void) { prepare(); return static_cast<kal_uintptr>(g_argc); }
+// Storage for the length of a question.
+template <class T> struct storage {
+    okw_uptr n;
+    T* p;
+    explicit storage(okw_uptr count) : n(count), p(static_cast<T*>(kal_alloc(count * sizeof(T), alignof(T)))) {}
+    storage(const storage&) = delete;
+    ~storage() { if (p) kal_free(p, n * sizeof(T), alignof(T)); }
+};
 
 // EVERY VALUE IS COPIED INTO THE CALLER'S BUFFER, and each reports the length
 // the value HAS. These answered with a pointer into this implementation's own
 // storage, which is meaningful only while the implementation shares the
 // caller's address space.
-namespace {
 kal_intptr give(const char* v, kal_uintptr n, char* out, kal_uintptr cap) {
     if (out != nullptr && cap != 0) {
         const kal_uintptr room = n < cap ? n : cap;
@@ -180,7 +210,34 @@ kal_intptr give(const char* v, kal_uintptr n, char* out, kal_uintptr cap) {
     }
     return static_cast<kal_intptr>(n);
 }
+
+kal_intptr give_wide(const wchar_t* v, int n, char* out, kal_uintptr cap) {
+    const storage<char> text(3 * static_cast<okw_uptr>(n) + 1);
+    if (!text.p) return -kal_err_no_memory;
+    return give(text.p, okw::narrow(v, static_cast<okw_uptr>(n), text.p, text.n, false), out, cap);
+}
+
+wchar_t folded(wchar_t c) { return c >= L'a' && c <= L'z' ? static_cast<wchar_t>(c - 32) : c; }
+
+kal_intptr value_now(const char* name, kal_uintptr name_len, char* out, kal_uintptr cap) {
+    const storage<wchar_t> key(name_len + 1);
+    if (!key.p) return -kal_err_no_memory;
+    const int k = name_len == 0 ? 0 : MultiByteToWideChar(CP_UTF8, 0, name, static_cast<int>(name_len), key.p, static_cast<int>(name_len));
+    values_now all;
+    int length = 0;
+    while (const wchar_t* entry = all.next(length)) {
+        bool equal = k > 0 && name_length(entry, length) == k;
+        for (int i = 0; equal && i < k; ++i) equal = folded(entry[i]) == folded(key.p[i]);
+        if (equal) return give_wide(entry + (k < length ? k + 1 : length), k < length ? length - k - 1 : 0, out, cap);
+    }
+    return -kal_err_not_found;
+}
+
 }  // namespace
+
+extern "C" {
+
+kal_uintptr kal_env_arg_count(void) { prepare(); return static_cast<kal_uintptr>(g_argc); }
 
 kal_intptr kal_env_arg(kal_uintptr index, char* out, kal_uintptr cap) {
     prepare();
@@ -190,8 +247,9 @@ kal_intptr kal_env_arg(kal_uintptr index, char* out, kal_uintptr cap) {
 
 kal_intptr kal_env_var(const char* name, kal_uintptr name_len,
                        char* out, kal_uintptr cap) {
-    prepare();
     if (name == nullptr) return -kal_err_invalid;
+    if (okw::lent()) return value_now(name, name_len, out, cap);
+    prepare();
     for (int i = 0; i < g_varc; ++i) {
         // Names are compared without regard to case, because that is how this
         // environment compares them. A program that set PATH and asked for Path
@@ -212,10 +270,26 @@ kal_intptr kal_env_var(const char* name, kal_uintptr name_len,
     return -kal_err_not_found;
 }
 
-kal_uintptr kal_env_var_count(void) { prepare(); return static_cast<kal_uintptr>(g_varc); }
+kal_uintptr kal_env_var_count(void) {
+    if (okw::lent()) {
+        values_now all;
+        kal_uintptr n = 0;
+        for (int length = 0; all.next(length) != nullptr; ) ++n;
+        return n;
+    }
+    prepare();
+    return static_cast<kal_uintptr>(g_varc);
+}
 
 // The NAME at a position. The value is then obtained by kal_env_var.
 kal_intptr kal_env_var_at(kal_uintptr index, char* out, kal_uintptr cap) {
+    if (okw::lent()) {
+        values_now all;
+        int length = 0;
+        const wchar_t* entry = all.next(length);
+        for (; entry != nullptr && index > 0; --index) entry = all.next(length);
+        return entry == nullptr ? -kal_err_not_found : give_wide(entry, name_length(entry, length), out, cap);
+    }
     prepare();
     if (index >= static_cast<kal_uintptr>(g_varc)) return -kal_err_not_found;
     return give(g_entry[index], g_name_len[index], out, cap);
@@ -276,9 +350,10 @@ void lower_memory_priority(void* process) {
 
 namespace {
 // A program started for economy by a starter that did not set it (one that is
-// not of this implementation, or a person) sets it on itself.
+// not of this implementation, or a person) sets it on itself; not on a process
+// that is another's.
 OKW_START_FN(economy_at_start) {
-    if (kal_env_resources() == KAL_RESOURCES_ECONOMY) okw::lower_memory_priority(GetCurrentProcess());
+    if (!okw::lent() && kal_env_resources() == KAL_RESOURCES_ECONOMY) okw::lower_memory_priority(GetCurrentProcess());
 }
 OKW_AT_START(economy_at_start);
 }  // namespace

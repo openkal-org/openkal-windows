@@ -281,6 +281,16 @@ jobs:
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
             full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send $extra
 
+      # THE SAME IN A PROCESS THAT IS ANOTHER'S (openkal 0.27.5, clause 10.2): the statement
+      # is one of the link, so it is another program. Optimised, since a compiler that had
+      # taken the default for the value would show it here and not in the build above.
+      - name: Every interface, in a process that is another's
+        run: |
+          extra=''
+          [ -n '${{ matrix.target }}' ] && extra='--target ${{ matrix.target }}'
+          OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,lent $extra --release
+
       # run-conformance.sh above has already pointed the manifest at the
       # specification's working tree and restored it through a trap; this
       # package's own tests want the same working tree, so the substitution is
