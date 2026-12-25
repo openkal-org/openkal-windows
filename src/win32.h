@@ -695,6 +695,7 @@ OKW_IMPORT unsigned long long OKW_API VirtualQuery(LPCVOID, MEMORY_BASIC_INFORMA
 inline constexpr DWORD MEM_IMAGE_  = 0x1000000u;
 inline constexpr DWORD PAGE_NOACCESS = 0x01u;
 inline constexpr DWORD PAGE_EXECUTE_READWRITE = 0x40u;
+inline constexpr DWORD PAGE_EXECUTE_WRITECOPY = 0x80u;
 inline constexpr DWORD FILE_EXECUTE_ = 0x20u;
 // Memory read where it may not be there: a frame of a broken chain is refused
 // rather than read (the fault report, samples).

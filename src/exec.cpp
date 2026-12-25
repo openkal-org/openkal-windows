@@ -416,9 +416,15 @@ int kal_exec_map_part(void* base, kal_uintptr offset, kal_uintptr size, kal_file
     // The file's section, executable where asked: a file whose access does not
     // let it be executed is a property of the file. One written privately is a
     // section of copies on write (PAGE_WRITECOPY), which never changes the file.
+    //
+    // CODE IS MAPPED AS THIS SYSTEM MAPS ITS OWN LIBRARIES: as copies on write,
+    // and then to be read and executed. The program sees no difference; a
+    // debugger does. It writes its breakpoints into the code, and this system
+    // lets nobody write into a view that was mapped to be read, whatever its
+    // protection is made. A page a debugger wrote into is this process's own.
     const bool execute = (how & KAL_EXEC_MAP_EXECUTE) != 0;
     const bool written = (how & KAL_EXEC_MAP_WRITE) != 0;
-    const DWORD view_prot = execute ? PAGE_EXECUTE_READ : written ? PAGE_WRITECOPY : PAGE_READONLY;
+    const DWORD view_prot = execute ? PAGE_EXECUTE_WRITECOPY : written ? PAGE_WRITECOPY : PAGE_READONLY;
     void* xh = reopen(fh, FILE_READ_DATA | (execute ? FILE_EXECUTE_ : 0u));
     if (!xh) return execute ? kal_err_not_supported : kal_err_permission;
     HANDLE fsec = CreateFileMappingW(xh, nullptr, view_prot, 0, 0, nullptr);
@@ -461,6 +467,13 @@ int kal_exec_map_part(void* base, kal_uintptr offset, kal_uintptr size, kal_file
     const bool before = own(p0, offset - p0);
     bool part = c.map3(fsec, self, r->base + offset, at, size, MEM_REPLACE_PLACEHOLDER_,
                        view_prot, nullptr, 0) == r->base + offset;
+    DWORD mapped = 0;
+    if (part && execute && !VirtualProtect(r->base + offset, size, PAGE_EXECUTE_READ, &mapped)) {
+        const DWORD why_not = GetLastError();
+        c.unmap2(self, r->base + offset, MEM_PRESERVE_PLACEHOLDER_);
+        SetLastError(why_not);
+        part = false;
+    }
     const DWORD part_why = part ? 0 : GetLastError();
     // A file that could not be mapped leaves the part what it was.
     if (!part) own(offset, size);

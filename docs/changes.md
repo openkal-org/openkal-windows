@@ -15,6 +15,10 @@ A program of this system that uses a library written above openkal states so by 
 - **Named values** are those the program has when one is asked for.
 - **Not claimed:** requests to end, the console's foreground, samples and touches, the report of a fault.
 
+Corrected: a debugger writes its breakpoints into the code of an image that is mapped from its file. The part was
+mapped to be read and executed, and this system lets nobody write into such a view, whatever its protection is made; it
+is mapped as the system maps its own libraries (`src/exec.cpp`), and a page a debugger wrote into is the process's own.
+
 Corrected: a volume mounted at a directory is that directory, whichever way it is asked about. It has a junction's
 reparse point and was a link whose content, the volume's own name, leads nowhere from where it stands; a program that
 follows the parts of a name by itself found nothing beneath it, and SQLite opened no database there.
