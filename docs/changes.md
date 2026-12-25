@@ -34,6 +34,10 @@ Corrected: a link is not made at a name that is there already (`kal_err_exists`,
 whether a link was made, since this system reports a failure for one that was; a link that had been there before was
 taken for the one asked for, and went on leading where it led.
 
+Corrected: a host or a network that is not reached is `kal_err_io`, as on Linux and macOS, and a family this machine does
+not have `kal_err_not_supported` (`src/endpoint.h`). The first was `kal_err_not_found`, which says that the host was
+reached and nothing listens there.
+
 ## What 0.24.7 corrects
 
 A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to
