@@ -71,6 +71,7 @@ GlobalMemoryStatusEx
 HeapAlloc
 HeapFree
 InitializeProcThreadAttributeList
+IsDebuggerPresent
 IsProcessInJob
 K32GetMappedFileNameW
 K32GetProcessMemoryInfo
