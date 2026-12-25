@@ -324,13 +324,14 @@ __declspec(dllimport) long __stdcall NtFlushBuffersFile(void* handle, io_status_
 
 // EXCLUSION IS PER-HANDLE ON THIS SYSTEM, which is exactly what openkal
 // states: the holder is the `kal_file'. There is no second, process-held form
-// to avoid here --- the thing the other two kernels have to reach past.
+// to avoid here --- the thing the other two kernels have to reach past. (locks.h)
+// The key is a number of 32 bits, given in the width of a pointer: wine reads one there.
 __declspec(dllimport) long __stdcall NtLockFile(void* handle, void* event, void* apc, void* apc_context,
                             io_status_block* status, okw_i64* offset, okw_i64* length,
-                            unsigned long key, unsigned char fail_immediately,
+                            okw_uptr key, unsigned char fail_immediately,
                             unsigned char exclusive);
 __declspec(dllimport) long __stdcall NtUnlockFile(void* handle, io_status_block* status,
-                              okw_i64* offset, okw_i64* length, unsigned long key);
+                              okw_i64* offset, okw_i64* length, okw_uptr key);
 __declspec(dllimport) unsigned long __stdcall RtlNtStatusToDosError(long status);
 }
 

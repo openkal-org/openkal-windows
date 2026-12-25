@@ -15,6 +15,16 @@ A program of this system that uses a library written above openkal states so by 
 - **Named values** are those the program has when one is asked for.
 - **Not claimed:** requests to end, the console's foreground, samples and touches, the report of a fault.
 
+Corrected: a volume mounted at a directory is that directory, whichever way it is asked about. It has a junction's
+reparse point and was a link whose content, the volume's own name, leads nowhere from where it stands; a program that
+follows the parts of a name by itself found nothing beneath it, and SQLite opened no database there.
+
+Corrected: what a file holds locked is a set of bytes (`src/locks.h`). This system grants locks and exchanges none: the
+holder of a shared lock was refused the exclusive one by its own, two locks were not given back by one range over both,
+nor a part of one, so a program that locks as SQLite does could read a file and never write it. Whether a lock would be
+granted is answered (`KAL_LOCK_ASK`, `KAL_FS_PROP_LOCK_ASK`). A transfer at an offset within a range the same file has
+locked is made; it goes through a second handle, which the system took for another holder.
+
 ## What 0.24.7 corrects
 
 A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to
