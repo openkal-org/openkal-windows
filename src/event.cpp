@@ -22,6 +22,13 @@
 // instance its listener waits on. A send is the write of the composed message, which is the
 // record's until the pipe has it.
 //
+// A DIRECTORY'S NAMES (0.24.11) ARE THE SYSTEM'S OWN REPORT OF ITS CHANGES (ReadDirectoryChangesW), upon a handle the
+// operation opens for itself, since a directory's is not overlapped, and which goes with the record. What it says
+// of the names is not read, and one that did not fit is told with no names, which completes as any. That the directory is
+// removed ends the report with STATUS_DELETE_PENDING. The names alone are asked for, and KAL_EVENT_PROP_WATCH_WRITES
+// is not stated: the system tells of a write once the file is closed or written out, so one into a file that stays
+// open could be waited for without end, where that property says that a write completes the watch.
+//
 // AN OPERATION'S RECORD LIVES UNTIL THE PORT HAS HANDED BACK ITS PACKET. The system writes into
 // the OVERLAPPED and the caller's buffer until then, so a cancelled transfer (CancelIoEx, or the
 // handle's release) is still waited for, and completes with kal_err_closed when it was cancelled
@@ -34,7 +41,9 @@
 #include "win.h"
 #include "endpoint.h"
 #include "internal.h"
+#include "lent.h"
 #include <openkal/event.h>
+#include <openkal/fs.h>
 #include <openkal/conn.h>
 #include <openkal/process.h>
 #include <openkal/memory.h>
@@ -56,6 +65,7 @@ constexpr unsigned long long kKeyTransfer = 1, kKeyEnd = 2, kKeyWake = 3;
 constexpr long kStatusCancelled = static_cast<long>(0xC0000120u);
 constexpr long kStatusPipeBroken = static_cast<long>(0xC000014Bu);
 constexpr long kStatusEndOfFile = static_cast<long>(0xC0000011u);
+constexpr DWORD kNames = 0x1 | 0x2;   // FILE_NOTIFY_CHANGE_FILE_NAME, _DIR_NAME
 constexpr int  kFileModeInformation = 16;
 constexpr int  kFileReplaceCompletionInformation = 61;
 constexpr unsigned long kSynchronous = 0x10 | 0x20;   // FILE_SYNCHRONOUS_IO_ALERT | _NONALERT
@@ -80,14 +90,14 @@ wait_calls* waits() {
     return g_waits.ready > 0 ? &g_waits : nullptr;
 }
 
-enum class op_kind : unsigned { read, write, recv, send, accept, exit };
+enum class op_kind : unsigned { read, write, recv, send, accept, exit, watch };
 
 // One submitted operation. The OVERLAPPED is first, so the packet's pointer is the record's.
 struct op {
     OVERLAPPED    ov;
     op_kind       kind;
     kal_u64       tag;
-    HANDLE        h;              // the stream, the socket, the pipe, the listener; the process for an end
+    HANDLE        h;              // the stream, the socket, the pipe, the listener; the process for an end; a watch's own
     kal_uintptr   word;           // the handle as the caller gave it
     kal_message*  msg;
     bool          message;        // upon a message pipe
@@ -99,7 +109,7 @@ struct op {
     bool          cancelled;      // cancelled or its source released: an aborted result is kal_err_closed
     bool          released;       // its source is: `h' may be another's by now
     bool          detached;       // handed back already; a packet that arrives is dropped
-    unsigned char address[2 * (sizeof(ksockaddr_storage) + 16)];
+    alignas(8) unsigned char address[2 * (sizeof(ksockaddr_storage) + 16)];
 };
 
 struct done { kal_u64 tag; kal_intptr result; kal_uintptr word, count; };
@@ -175,6 +185,7 @@ op* make_op(op_kind kind, kal_u64 tag, HANDLE h, kal_uintptr word) {
 void free_op(op* o) {
     if (o->wait) CloseHandle(o->wait);
     okw_channel_discard(&o->out, o->sent);
+    if (o->kind == op_kind::watch) CloseHandle(o->h);
     if (o->accepted != INVALID_SOCKET) { if (auto* n = okw::net_or_null()) n->close(o->accepted); }
     kal_free(o, sizeof(op), alignof(op));
 }
@@ -266,6 +277,13 @@ void message_done(queue* q, op* o, long status) {
 void arrived(queue* q, op* o) {
     const long status = static_cast<long>(o->ov.Internal);
     if (o->message) { message_done(q, o, status); return; }
+    if (o->kind == op_kind::watch) {
+        const bool told = status >= 0 || status == okw::status_delete_pending;
+        finish(q, o->tag, told ? 0 : status == kStatusCancelled ? -kal_err_closed : -okw::translate_nt(status));
+        unlist(q, o);
+        free_op(o);
+        return;
+    }
     const kal_uintptr bytes = static_cast<kal_uintptr>(o->ov.InternalHigh);
     kal_intptr result = transferred(*o, status, bytes);
     kal_uintptr word = 0, count = 0;
@@ -458,9 +476,10 @@ int submit_message(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, kal_m
 
 namespace okw {
 
-// Before a source is released: what is submitted upon it, in every queue, is cancelled. A
-// transfer's packet still arrives (the release cancels it too); a program's end completes now.
-void event_forget(void* h, kal_uintptr process_word) {
+// Before a source is released (internal.h). A transfer's packet still arrives (the release cancels it
+// too), and a watch's; a program's end completes now.
+void event_forget(kal_uintptr kind, kal_uintptr word, void* h) {
+    const bool program = kind == KAL_KIND_PROCESS, directory = kind == KAL_KIND_DIR;
     if (okw::atomic::load(&g_live) == 0) return;
     AcquireSRWLockExclusive(&g_lock);
     for (queue* q = g_queues; q; q = q->next) {
@@ -469,8 +488,9 @@ void event_forget(void* h, kal_uintptr process_word) {
         for (kal_uintptr i = q->ops_n; i-- > 0;) {
             if (i >= q->ops_n) continue;
             op* o = q->ops[i];
-            const bool match = process_word ? (o->kind == op_kind::exit && o->word == process_word)
-                                            : (o->kind != op_kind::exit && !o->released && o->h == h);
+            const bool match = program     ? o->kind == op_kind::exit && o->word == word
+                             : directory   ? o->kind == op_kind::watch && !o->released && o->word == word
+                                           : o->kind != op_kind::exit && o->kind != op_kind::watch && !o->released && o->h == h;
             if (!match) continue;
             o->released = true;
             cancel(q, o);
@@ -485,6 +505,7 @@ void event_forget(void* h, kal_uintptr process_word) {
 
 kal_uintptr event_props() {
     return KAL_EVENT_PROP_PIPE | KAL_EVENT_PROP_CONN | KAL_EVENT_PROP_MESSAGE | KAL_EVENT_PROP_SEND | KAL_EVENT_PROP_FILE
+         | KAL_EVENT_PROP_WATCH
          | (waits() ? KAL_EVENT_PROP_EXIT : 0);
 }
 
@@ -681,6 +702,44 @@ int kal_event_exit(kal_event qh, kal_process p, kal_u64 tag) {
     }
     ReleaseSRWLockExclusive(&q->lock);
     return kal_ok;
+}
+
+int kal_event_watch(kal_event qh, kal_dir d, kal_u64 tag) {
+    queue* q = of(qh);
+    const okw::directory dir(d.h);
+    if (!q || !dir) return kal_err_invalid;
+    okw::wide_name itself("", 0);
+    okw::object_attributes attrs{};
+    attrs.length = sizeof attrs;
+    attrs.root_directory = dir;
+    attrs.object_name = &itself.string;
+    attrs.attributes = okw::obj_case_insensitive;
+    okw::io_status_block status{};
+    void* own = nullptr;
+    const long r = okw::NtCreateFile(&own, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attrs, &status, nullptr, FILE_ATTRIBUTE_NORMAL,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, okw::file_open,
+                                     okw::file_directory_file | okw::file_open_for_backup_intent, nullptr, 0);
+    if (!okw::ok(r)) return okw::translate_nt(r);
+    op* o = make_op(op_kind::watch, tag, own, d.h);
+    if (!o) { CloseHandle(own); return kal_err_no_memory; }
+    AcquireSRWLockExclusive(&q->lock);
+    int e = kal_ok;
+    for (kal_uintptr i = 0; i < q->ops_n; ++i) {
+        const op* p = q->ops[i];
+        // One that is cancelled is still in the list until its packet arrives, and no longer in the way.
+        if (p->kind == op_kind::watch && p->word == d.h && !p->cancelled) e = kal_err_again;
+    }
+    // Its handle is new, so it is no other queue's, and is not among those that are asked about at a submission.
+    if (e == kal_ok && CreateIoCompletionPort(own, q->port, kKeyTransfer, 0) == nullptr) e = okw::translate_win32(GetLastError());
+    if (e == kal_ok) e = enlist(q, o);
+    if (e == kal_ok && !ReadDirectoryChangesW(own, o->address, sizeof o->address, FALSE, kNames, nullptr, &o->ov, nullptr)
+        && GetLastError() != ERROR_IO_PENDING) {
+        e = okw::translate_win32(GetLastError());
+        unlist(q, o);
+    }
+    if (e != kal_ok) free_op(o);
+    ReleaseSRWLockExclusive(&q->lock);
+    return e;
 }
 
 int kal_event_post(kal_event qh, kal_u64 tag) {

@@ -2,8 +2,11 @@
 #include "internal.h"
 #include "endpoint.h"
 #include "lent.h"
+#include "names.h"
+#include "rights.h"
 #include <openkal/conn.h>
 #include <openkal/memory.h>
+#include <openkal/time.h>
 
 namespace okw {
 namespace {
@@ -92,50 +95,134 @@ int report_address(bool peer, SOCKET s, kal_endpoint* out) {
     return okw::from_system(ss, *out);
 }
 
+// A CONNECT THAT WAITS AT MOST `ns' (0: as long as the system does), of a socket that has just been made: 0, or the
+// system's error, WSAEWOULDBLOCK for the bound. The socket is told not to wait for the length of it.
+int connected(okw::network_calls* n, SOCKET s, const void* to, int len, kal_u64 ns) {
+    if (ns == 0) return n->connect(s, to, len) == 0 ? 0 : n->last_error();
+    const auto waits = [&](unsigned long not_now) {
+        DWORD got = 0;
+        return n->ioctl(s, 0x8004667Eu /* FIONBIO */, &not_now, sizeof not_now, nullptr, 0, &got, nullptr, nullptr) == 0;
+    };
+    const kal_u64 began = kal_time_monotonic();
+    if (!waits(1)) return n->last_error();
+    int e = n->connect(s, to, len) == 0 ? 0 : n->last_error();
+    while (e == okw::WSAEWOULDBLOCK || e == okw::WSAEINPROGRESS) {
+        const kal_u64 spent = kal_time_monotonic() - began;
+        if (spent >= ns) return okw::WSAEWOULDBLOCK;
+        const kal_u64 us = (ns - spent + 999u) / 1000u;
+        const ktimeval most{ static_cast<long>(us / 1000000u > 0x7fffffffu ? 0x7fffffffu : us / 1000000u), static_cast<long>(us % 1000000u) };
+        // One that is made is told as writable, one that failed as an exception.
+        ksocket_set made{ 1, { s } }, not_made{ 1, { s } };
+        const int r = n->select(0, nullptr, &made, &not_made, &most);
+        if (r < 0) return n->last_error();
+        if (r == 0) continue;
+        int size = sizeof e;
+        if (made.n != 0) e = 0;
+        else if (n->option(s, 0xffff /* SOL_SOCKET */, 0x1007 /* SO_ERROR */, reinterpret_cast<char*>(&e), &size) != 0) e = n->last_error();
+        else if (e == 0) e = okw::WSAECONNREFUSED;
+    }
+    if (e == 0 && !waits(0)) e = n->last_error();
+    return e;
+}
+
 // A RENDEZVOUS AT A NAME (0.17). This system binds a local socket to a path
 // and to nothing beneath a handle, and it has one working directory per
 // process --- so the name is the directory's own, as the system resolves it,
 // joined with the name. The address holds 108 bytes.
-int at_name(kal_dir base, const char* name, kal_uintptr len, bool listen, kal_uintptr& out) {
-    const okw::directory dir(base.h);
-    if (!dir || len == 0 || !okw::acceptable(name, len)) return kal_err_invalid;
-    for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') return kal_err_invalid;
-    if ((kal_fs_props(base) & KAL_FS_PROP_LOCAL_ENDPOINT) == 0) return kal_err_not_supported;
-    wchar_t wide[okw::kMaxName];
-    DWORD n = GetFinalPathNameByHandleW(dir, wide, okw::kMaxName, 0);
-    if (n == 0 || n >= okw::kMaxName) return okw::translate_win32(GetLastError());
-    const wchar_t* w = wide;
-    if (n >= 4 && w[0] == L'\\' && w[1] == L'\\' && w[2] == L'?' && w[3] == L'\\') { w += 4; n -= 4; }
+struct local_name {
     struct { unsigned short family; char path[108]; } addr{};
-    addr.family = 1;
-    char narrow[3 * okw::kMaxName];
-    const okw_uptr dn = okw::narrow(w, n, narrow, sizeof narrow, false);
-    if (dn == 0 || dn + 1 + len + 1 > sizeof addr.path) return kal_err_invalid;
-    okw_uptr at = 0;
-    for (okw_uptr i = 0; i < dn; ++i) addr.path[at++] = narrow[i];
-    if (addr.path[at - 1] != '\\') addr.path[at++] = '\\';
-    for (kal_uintptr i = 0; i < len; ++i) addr.path[at++] = name[i];
-    addr.path[at] = 0;
+    int len = 0;
+    int e = kal_ok;
+    local_name(kal_dir base, void* dir, const char* name, kal_uintptr n) { e = compose(base, dir, name, n); }
+private:
+    int compose(kal_dir base, void* dir, const char* name, kal_uintptr name_len) {
+        if (!dir || name_len == 0 || !okw::acceptable(name, name_len)) return kal_err_invalid;
+        for (kal_uintptr i = 0; i < name_len; ++i) if (name[i] == '/' || name[i] == '\\') return kal_err_invalid;
+        if ((kal_fs_props(base) & KAL_FS_PROP_LOCAL_ENDPOINT) == 0) return kal_err_not_supported;
+        wchar_t wide[okw::kMaxName];
+        DWORD n = GetFinalPathNameByHandleW(dir, wide, okw::kMaxName, 0);
+        if (n == 0 || n >= okw::kMaxName) return okw::translate_win32(GetLastError());
+        const wchar_t* w = wide;
+        if (n >= 4 && w[0] == L'\\' && w[1] == L'\\' && w[2] == L'?' && w[3] == L'\\') { w += 4; n -= 4; }
+        addr.family = 1;
+        char narrow[3 * okw::kMaxName];
+        const okw_uptr dn = okw::narrow(w, n, narrow, sizeof narrow, false);
+        if (dn == 0 || dn + 1 + name_len + 1 > sizeof addr.path) return kal_err_invalid;
+        okw_uptr at = 0;
+        for (okw_uptr i = 0; i < dn; ++i) addr.path[at++] = narrow[i];
+        if (addr.path[at - 1] != '\\') addr.path[at++] = '\\';
+        for (kal_uintptr i = 0; i < name_len; ++i) addr.path[at++] = name[i];
+        addr.path[at] = 0;
+        len = static_cast<int>(sizeof addr.family + at + 1);
+        return kal_ok;
+    }
+};
 
-    auto* nc = net();
-    if (nc == nullptr) return kal_err_io;
+int given(SOCKET s, kal_uintptr& out) {
+    out = okw::pack_socket(s);
+    if (out != 0) return kal_ok;
+    net()->close(s);
+    return kal_err_no_memory;
+}
+
+int listen_at(kal_dir base, const char* name, kal_uintptr len, kal_uintptr& out) {
+    const okw::directory dir(base.h);
+    const local_name at(base, dir, name, len);
+    if (at.e != kal_ok) return at.e;
+    // The system makes the node by its whole name, and where a link has the name that leads to nothing it is made
+    // where the link leads: nothing here can hold a name that is to be made. A message shape's name is a file, which can.
+    if (okw::rights::of(dir) & okw::rights::unled) return kal_err_not_supported;
+    auto* n = net();
+    if (n == nullptr) return kal_err_io;
     const SOCKET s = make(1 /* AF_UNIX */, SOCK_STREAM_, 0);
     if (bad(s)) return okw::last_socket_error();
-    const int addr_len = static_cast<int>(sizeof addr.family + at + 1);
-    auto* sa = reinterpret_cast<ksockaddr_storage*>(&addr);
-    int rc = listen ? nc->bind(s, sa, addr_len) : nc->connect(s, sa, addr_len);
-    if (rc == 0 && listen) rc = nc->listen(s, 128);
-    if (rc != 0) {
-        const int wsa = nc->last_error ? nc->last_error() : 0;
+    if (n->bind(s, reinterpret_cast<const ksockaddr_storage*>(&at.addr), at.len) != 0 || n->listen(s, 128) != 0) {
         const int e = okw::last_socket_error();
-        nc->close(s);
-        if (listen && wsa == 10048 /* WSAEADDRINUSE */) return kal_err_exists;
-        if (!listen && (wsa == 10061 /* WSAECONNREFUSED */ || wsa == 2 || wsa == 10022)) return kal_err_not_found;
+        n->close(s);
         return e;
     }
-    out = okw::pack_socket(s);
-    if (out == 0) { nc->close(s); return kal_err_no_memory; }
-    return kal_ok;
+    return given(s, out);
+}
+
+// WHERE A LISTENER HAS AS MANY CONNECTORS AS IT TAKES the system may refuse the next one, and it refuses one at a
+// name that a listener left behind in the same words. Within a bound it is asked again until that has passed, and
+// the answer is then that nobody took it (kal_err_again) for both; without one the refusal is the answer.
+int connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_uintptr& out) {
+    const okw::directory dir(base.h);
+    const local_name at(base, dir, name, len);
+    if (at.e != kal_ok) return at.e;
+    // The node is held while the system goes to it by its whole name, where names lead nowhere else (0.24.11).
+    const okw::held_parts parts(dir, name, len, okw::held_parts::last::itself);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), dir);
+    if (void* there = parts.itself(); there != nullptr) {
+        kal_node_info node{};
+        node.self_size = sizeof node;
+        if (const int e = okw::kind_of_open_node(there, &node); e != kal_ok) return e;
+        if (node.kind == kal_node_link) return kal_err_permission;
+    }
+    if (ns != 0) {
+        kal_node_info node{};
+        node.self_size = sizeof node;
+        if (const int e = kal_fs_info(base, name, len, KAL_FS_NO_RESOLVE, KAL_INFO_KIND, &node); e != kal_ok) return e;
+        if (node.kind == kal_node_absent) return kal_err_not_found;
+    }
+    auto* n = net();
+    if (n == nullptr) return kal_err_io;
+    const kal_u64 began = ns == 0 ? 0 : kal_time_monotonic();
+    for (;;) {
+        const SOCKET s = make(1 /* AF_UNIX */, SOCK_STREAM_, 0);
+        if (bad(s)) return okw::last_socket_error();
+        const kal_u64 spent = ns == 0 ? 0 : kal_time_monotonic() - began;
+        const int e = connected(n, s, &at.addr, at.len, ns == 0 ? 0 : spent < ns ? ns - spent : 1);
+        if (e == 0) return given(s, out);
+        n->close(s);
+        if (e == okw::WSAEWOULDBLOCK) return kal_err_again;
+        const bool refused = e == okw::WSAECONNREFUSED || e == 2 || e == okw::WSAEINVAL;
+        if (!refused) return okw::translate_wsa(e);
+        if (ns == 0 || e != okw::WSAECONNREFUSED) return kal_err_not_found;
+        if (kal_time_monotonic() - began >= ns) return kal_err_again;
+        kal_time_sleep(5000000u);
+    }
 }
 
 }  // namespace
@@ -144,15 +231,15 @@ extern "C" {
 
 int okw_net_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_listener* out) {
     if (out == nullptr) return kal_err_invalid;
-    return at_name(base, name, len, true, out->h);
+    return listen_at(base, name, len, out->h);
 }
 
-int okw_net_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_conn* out) {
+int okw_net_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out) {
     if (out == nullptr) return kal_err_invalid;
-    return at_name(base, name, len, false, out->h);
+    return connect_at(base, name, len, ns, out->h);
 }
 
-int okw_net_connect(const kal_endpoint* to, kal_conn* out) {
+int okw_net_connect(const kal_endpoint* to, kal_u64 ns, kal_conn* out) {
     if (to == nullptr || out == nullptr) return kal_err_invalid;
     const int family = okw::family_of(*to);
     if (family < 0) return kal_err_invalid;
@@ -166,10 +253,9 @@ int okw_net_connect(const kal_endpoint* to, kal_conn* out) {
     const SOCKET s = make(family, SOCK_STREAM_, IPPROTO_TCP_);
     if (bad(s)) return okw::last_socket_error();
 
-    if (n->connect(s, &ss, len) != 0) {
-        const int e = okw::last_socket_error();
+    if (const int e = connected(n, s, &ss, len, ns); e != 0) {
         n->close(s);
-        return e;
+        return okw::translate_wsa(e);
     }
 
     out->h = okw::pack_socket(s);

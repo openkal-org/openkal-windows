@@ -92,6 +92,7 @@ QueryInformationJobObject
 QueryPerformanceCounter
 QueryPerformanceFrequency
 QueryThreadCycleTime
+ReadDirectoryChangesW
 ReadFile
 ReadProcessMemory
 RegisterWaitForSingleObject

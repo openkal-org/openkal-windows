@@ -41,6 +41,7 @@
 #include <openkal/memory.h>
 #include <openkal/random.h>
 #include <openkal/stream.h>
+#include <openkal/time.h>
 #include <openkal/types.h>
 
 namespace {
@@ -489,7 +490,7 @@ int okw_channel_accepted(kal_listener lh, kal_conn* out) {
     return kal_ok;
 }
 
-int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_conn* out) {
+int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out) {
     if (out == nullptr || name == nullptr || len == 0) return kal_err_invalid;
     for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') return kal_err_invalid;
     if ((kal_fs_props(base) & KAL_FS_PROP_LOCAL_ENDPOINT) == 0) return kal_err_not_supported;
@@ -502,6 +503,7 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
     if (n < 0 || !hex_key(key, static_cast<kal_uintptr>(n))) return kal_err_not_found;   // not a channel's name
     wchar_t pipe[96];
     rendezvous_name(key, pipe);
+    const kal_u64 began = ns == 0 ? 0 : kal_time_monotonic();
     for (;;) {
         HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
@@ -521,8 +523,16 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
         const DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND) return kal_err_not_found;   // nothing listens: a name left behind
         if (e != ERROR_PIPE_BUSY) return okw::translate_win32(e);
-        // Taken by a connector not yet accepted: wait for the next instance.
-        if (!WaitNamedPipeW(pipe, NMPWAIT_WAIT_FOREVER) && GetLastError() == ERROR_FILE_NOT_FOUND)
+        // Taken by a connector not yet accepted: wait for the next instance, within the bound (0.24.11). A wait
+        // of zero is the pipe's own default here, and of the greatest one without end.
+        DWORD ms = NMPWAIT_WAIT_FOREVER;
+        if (ns != 0) {
+            const kal_u64 spent = kal_time_monotonic() - began;
+            if (spent >= ns) return kal_err_again;
+            const kal_u64 left = (ns - spent + 999999u) / 1000000u;
+            ms = left > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(left);
+        }
+        if (!WaitNamedPipeW(pipe, ms) && GetLastError() == ERROR_FILE_NOT_FOUND)
             return kal_err_not_found;
     }
 }

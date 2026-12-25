@@ -12,9 +12,11 @@ NtLockFile
 NtQueryDirectoryFile
 NtQueryInformationFile
 NtQueryInformationProcess
+NtQuerySecurityObject
 NtQueryVolumeInformationFile
 NtReadFile
 NtSetInformationFile
+NtSetSecurityObject
 NtUnlockFile
 NtWriteFile
 RtlNtStatusToDosError

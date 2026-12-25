@@ -6,6 +6,7 @@
 #include "rights.h"
 #include "lent.h"
 #include "locks.h"
+#include "names.h"
 #include <openkal/env.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -72,7 +73,7 @@ struct preopen { char name[okw::kMaxName]; okw_uptr len; okw_uptr handle; };
 
 // The working directory, 26 volumes, the root of the network's names and
 // `/etc' (0.23.4); or the grants of a start, as many as one may carry (0.24.6).
-constexpr kal_uintptr kMaxPreopens = 64;
+constexpr kal_uintptr kMaxPreopens = okw::kMaxGrants;
 
 // A directory of the object manager, by its own name.
 void* open_nt_directory(const wchar_t* nt, unsigned short bytes) {
@@ -346,23 +347,12 @@ void* volatile* positional_handles() {
 // reads the slot without it (one aligned word).
 SRWLOCK_ g_positional_lock{};
 
-// One opening operation, since the object manager has one.
+// One opening operation, with what the handle of the directory carries (names.h).
 long open_relative(void* root, const char* name, kal_uintptr len,
                    unsigned long access, unsigned long disposition,
                    unsigned long options, void** out) {
-    okw::wide_name w(name, len);
-    if (!w.ok) return static_cast<long>(0xC0000106);   // STATUS_NAME_TOO_LONG
-    okw::object_attributes attrs{};
-    attrs.length = sizeof attrs;
-    attrs.root_directory = root;
-    attrs.object_name = &w.string;
-    attrs.attributes = okw::obj_case_insensitive;
-    okw::io_status_block status{};
-    return okw::NtCreateFile(out, access | SYNCHRONIZE, &attrs, &status, nullptr,
-                             FILE_ATTRIBUTE_NORMAL,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             disposition, options | okw::file_synchronous_io_nonalert,
-                             nullptr, 0);
+    const bool led = (okw::rights::of(root) & okw::rights::unled) == 0;
+    return okw::open_at(root, name, len, access, disposition, options, okw::share_all, led, out);
 }
 
 // The caller must state how much of the structure exists on its side.
@@ -731,6 +721,9 @@ void* open_named(okw_uptr w) {
     return h == INVALID_HANDLE_VALUE ? nullptr : h;
 }
 
+// What an open node is, as an enquiry about it says.
+int kind_of_open_node(void* h, kal_node_info* out) { return fill(h, KAL_INFO_KIND, out); }
+
 // The two words of a node's identity (the volume's serial number and the file's
 // index on it), by the enquiry `fill' makes: what a start compares to know that
 // a name it gives opens the directory a handle is (process.cpp, `given_name').
@@ -821,7 +814,7 @@ int kal_fs_open_dir(kal_dir base, const char* name, kal_uintptr len, kal_dir* ou
     const long r = open_relative(root, name, len, FILE_LIST_DIRECTORY | GENERIC_READ,
                                  okw::file_open, okw::file_directory_file, &h);
     if (!okw::ok(r)) {
-        const int e = okw::translate_nt(r);
+        const int e = okw::refused(r, root);
         if (rights && (e == kal_err_not_found || e == kal_err_not_directory)) asked(root, false, name, len);
         return e;
     }
@@ -911,7 +904,7 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
     const long r = open_relative(root, name, len, access, disposition,
                                  okw::file_non_directory_file, &h);
     if (!okw::ok(r)) {
-        const int e = okw::translate_nt(r);
+        const int e = okw::refused(r, root);
         if (rights && (e == kal_err_not_found || e == kal_err_not_directory)) asked(root, false, name, len);
         return e;
     }
@@ -1286,7 +1279,8 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     okw_u64 volume_by_name = 0;
     {
         bool absent = false;
-        const int e = info_by_name(root, name, len, flags, wanted, out, absent, learn, volume_by_name);
+        // Without a handle this system follows what leads to the last part.
+        const int e = rights & okw::rights::unled ? 1 : info_by_name(root, name, len, flags, wanted, out, absent, learn, volume_by_name);
         if (e != 1) {
             if (absent) fill_absent(out);
             if (e == kal_ok && rights) asked(root, !absent, name, len);
@@ -1304,14 +1298,16 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
                            okw::file_open, options, &h);
     // One that no open reaches is described all the same, opened as itself; where a link led to it
     // that is the link, and what the name refers to is neither a file nor a directory.
-    const bool unreached = r == okw::status_reparse_tag_not_handled;
+    // Beneath a handle whose names lead nowhere the same is found of a link, whose target is not told (0.24.11).
+    const bool unled = (rights & okw::rights::unled) != 0;
+    const bool unreached = r == okw::status_reparse_tag_not_handled || (unled && r == okw::status_reparse_point_encountered && !(flags & KAL_FS_NO_RESOLVE));
     if (unreached) r = open_relative(root, name, len, FILE_READ_ATTRIBUTES, okw::file_open, options | okw::file_open_reparse_point, &h);
     if (!okw::ok(r)) {
         // Clause 7.7: a name that does not exist is an answer, not a failure. A
         // caller that asks what a name refers to has been answered when told
         // that it refers to nothing --- and so is a node whose content names
         // something absent, when the enquiry resolves.
-        const int e = okw::translate_nt(r);
+        const int e = okw::refused(r, root);
         if (e == kal_err_not_found || e == kal_err_not_directory) {
             if (rights) asked(root, false, name, len);
             fill_absent(out);
@@ -1333,7 +1329,10 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
         }
     }
     okw::NtClose(h);
-    if (e == kal_ok && unreached && out->kind == kal_node_link) out->kind = kal_node_other;
+    if (e == kal_ok && unreached && out->kind == kal_node_link) {
+        if (unled) { fill_absent(out); return kal_err_permission; }
+        out->kind = kal_node_other;
+    }
     return e;
 }
 
@@ -1375,7 +1374,7 @@ int kal_fs_set_modified_at(kal_dir base, const char* name, kal_uintptr len,
     const long r = open_relative(root, name, len, FILE_WRITE_ATTRIBUTES,
                                  okw::file_open,
                                  okw::file_open_for_backup_intent, &h);
-    if (!okw::ok(r)) return okw::translate_nt(r);
+    if (!okw::ok(r)) return okw::refused(r, root);
 
     okw::file_basic_information basic{};
     basic.last_write_time =
@@ -1479,7 +1478,7 @@ int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
     void* h = nullptr;
     const long r = open_relative(root, name, len, FILE_LIST_DIRECTORY,
                                  okw::file_create, okw::file_directory_file, &h);
-    if (!okw::ok(r)) return okw::translate_nt(r);
+    if (!okw::ok(r)) return okw::refused(r, root);
     okw::NtClose(h);
     wrote(root, name, len);
     return kal_ok;
@@ -1491,23 +1490,41 @@ int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
 // it is told to pass over that; a volume or a system that does not know the
 // flag refuses it, and the record is then taken back first. Measured: git writes
 // its objects so, and no program above this one could remove a repository.
-static bool made_writable(void* root, const char* name, kal_uintptr len) {
+enum class record { taken_back, none, kept };   // the record is gone now; there was none; it could not be taken back
+static record made_writable(void* root, const char* name, kal_uintptr len) {
     void* h = nullptr;
     if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
                                okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h)))
-        return false;
+        return record::kept;
     okw::file_basic_information basic{};
     okw::io_status_block s{};
-    bool changed = false;
-    if (okw::ok(okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class))
-        && (basic.attributes & FILE_ATTRIBUTE_READONLY) != 0) {
-        okw::file_basic_information without{};    // a time of zero is left as it is
-        without.attributes = basic.attributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
-        if (without.attributes == 0) without.attributes = FILE_ATTRIBUTE_NORMAL;
-        changed = okw::ok(okw::NtSetInformationFile(h, &s, &without, sizeof without, okw::file_basic_information_class));
+    record was = record::kept;
+    if (okw::ok(okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class))) {
+        if ((basic.attributes & FILE_ATTRIBUTE_READONLY) == 0) {
+            was = record::none;
+        } else {
+            okw::file_basic_information without{};    // a time of zero is left as it is
+            without.attributes = basic.attributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
+            if (without.attributes == 0) without.attributes = FILE_ATTRIBUTE_NORMAL;
+            if (okw::ok(okw::NtSetInformationFile(h, &s, &without, sizeof without, okw::file_basic_information_class))) was = record::taken_back;
+        }
     }
     okw::NtClose(h);
-    return changed;
+    return was;
+}
+
+// WHETHER A FILE CANNOT BE REPLACED BECAUSE IT IS HELD (0.24.11). A rename that meets such a file answers
+// STATUS_ACCESS_DENIED, as for one this user may not replace; asked for itself, the first is a violation of
+// its sharing. One that runs is shared for a removal and not for writing.
+static bool held_by_another(void* root, const char* name, kal_uintptr len) {
+    static constexpr unsigned long asked_for[] = { DELETE, FILE_WRITE_DATA };
+    for (const unsigned long access : asked_for) {
+        void* h = nullptr;
+        const long r = open_relative(root, name, len, access, okw::file_open, okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
+        if (okw::ok(r)) okw::NtClose(h);
+        if (r == okw::status_sharing_violation || r == okw::status_delete_pending) return true;
+    }
+    return false;
 }
 
 int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
@@ -1525,7 +1542,7 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     // directory holding one failed on Windows alone.
     const long r = open_relative(root, name, len, DELETE, okw::file_open,
                                  okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
-    if (!okw::ok(r)) return okw::translate_nt(r);
+    if (!okw::ok(r)) return okw::refused(r, root);
     // AT ONCE, ALTHOUGH ANOTHER HANDLE HOLDS THE FILE (clause 7.14). The
     // disposition this system sets by default defers the removal to the last
     // close, and until then the name stays and refuses every open: measured, a
@@ -1551,25 +1568,103 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
         return d;
     };
     long d = dispose();
-    if (d == static_cast<long>(0xC0000121) /* STATUS_CANNOT_DELETE */ && made_writable(root, name, len)) d = dispose();
+    // Refused for that record, or, where there is none, for a program that runs from the file: held (0.24.11).
+    bool runs = false;
+    if (d == okw::status_cannot_delete) {
+        const record was = made_writable(root, name, len);
+        if (was == record::taken_back) d = dispose();
+        runs = was == record::none;
+    }
     okw::NtClose(h);
+    if (runs) return kal_err_again;
     if (!okw::ok(d)) return okw::translate_nt(d);
     wrote(root, name, len);
     return kal_ok;
 }
 
+// WHO MAY USE THE FILE THAT TAKES ANOTHER'S NAME (0.24.11, KAL_RENAME_KEEP_ACCESS) is in its security descriptor: its
+// owner and the list of who may do what. The list goes to the new file whole, with whether the directory's own may
+// be added to it; the owner only where it is another, since an ordinary user gives a file to nobody else and is
+// then refused. `h' is the new file, opened to have its list changed; `was' the one that has the name.
+static long carry_access(void* h, void* was) {
+    constexpr unsigned long both = okw::owner_security_information | okw::dacl_security_information;
+    struct descriptor {
+        unsigned char* at = nullptr;
+        unsigned long  size = 0;
+        long read(void* of) {
+            unsigned long needed = 0;
+            long r = okw::NtQuerySecurityObject(of, both, nullptr, 0, &needed);
+            if (okw::ok(r) || needed == 0) return okw::ok(r) ? static_cast<long>(0xC0000079) /* INVALID_SECURITY_DESCR */ : r;
+            at = static_cast<unsigned char*>(kal_alloc(needed, 8));
+            if (at == nullptr) return static_cast<long>(0xC0000017);   // STATUS_NO_MEMORY
+            size = needed;
+            return okw::NtQuerySecurityObject(of, both, at, size, &needed);
+        }
+        ~descriptor() { if (at) kal_free(at, size, 8); }
+        // The descriptor is one block: a revision, two bytes, the control word's two, and the places of its parts.
+        unsigned short& control() { return *reinterpret_cast<unsigned short*>(at + 2); }
+        const unsigned char* owner() const {
+            const unsigned long place = *reinterpret_cast<const unsigned long*>(at + 4);
+            return place == 0 || place + 8 > size ? nullptr : at + place;
+        }
+    } had, has;
+    if (const long r = had.read(was); !okw::ok(r)) return r;
+    if (const long r = has.read(h); !okw::ok(r)) return r;
+    const unsigned char* const theirs = had.owner();
+    const unsigned char* const ours = has.owner();
+    bool same = theirs != nullptr && ours != nullptr && theirs[1] == ours[1];   // how many parts the name has
+    for (int i = 0; same && i < 8 + 4 * theirs[1]; ++i) same = theirs[i] == ours[i];
+    constexpr unsigned short inherits_asked = 0x0100, inherited = 0x0400, alone = 0x1000;   // SE_DACL_*
+    const unsigned long about = okw::dacl_security_information | (same ? 0u : okw::owner_security_information)
+                              | ((had.control() & alone) ? okw::protected_dacl_security_information : okw::unprotected_dacl_security_information);
+    if (had.control() & inherited) had.control() = static_cast<unsigned short>(had.control() | inherits_asked);
+    return okw::NtSetSecurityObject(h, about, had.at);
+}
+
+// `h' is asked to be as the file is that has the name `b', where a file has it.
+static long keep_access(void* h, void* root, const char* b, kal_uintptr blen) {
+    void* was = nullptr;
+    const long r = open_relative(root, b, blen, READ_CONTROL_ | FILE_READ_ATTRIBUTES, okw::file_open,
+                                 okw::file_open_reparse_point | okw::file_open_for_backup_intent, &was);
+    if (r == static_cast<long>(0xC0000034) /* OBJECT_NAME_NOT_FOUND */) return 0;
+    if (!okw::ok(r)) return r;
+    kal_node_info one{}, other{};
+    one.self_size = other.self_size = sizeof one;
+    const bool files = fill(was, KAL_INFO_KIND, &one) == kal_ok && fill(h, KAL_INFO_KIND, &other) == kal_ok
+                    && one.kind == kal_node_file && other.kind == kal_node_file;
+    const long done = files ? carry_access(h, was) : 0;
+    okw::NtClose(was);
+    return done;
+}
+
 static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
-                       kal_dir to, const char* b, kal_uintptr blen, bool replace) {
+                       kal_dir to, const char* b, kal_uintptr blen, bool replace, bool keep = false) {
     const okw::directory source_root(from.h), target_root(to.h);
     if (!source_root || !target_root) return kal_err_invalid;
     if (!okw::acceptable(a, alen) || !okw::acceptable(b, blen)) return kal_err_invalid;
     if (refused_write(source_root) || refused_write(target_root)) return kal_err_permission;
 
+    // The system goes through the parts of the new name by itself.
+    const okw::held_parts parts(target_root, b, blen);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), target_root);
+
     void* h = nullptr;
     // The name is renamed, a link included, never what it leads to.
-    const long r = open_relative(source_root, a, alen, DELETE | SYNCHRONIZE,
-                                 okw::file_open, okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
-    if (!okw::ok(r)) return okw::translate_nt(r);
+    constexpr unsigned long options = okw::file_open_reparse_point | okw::file_open_for_backup_intent;
+    const unsigned long access = DELETE | SYNCHRONIZE | (keep ? READ_CONTROL_ | WRITE_DAC_ | FILE_READ_ATTRIBUTES : 0u);
+    long r = open_relative(source_root, a, alen, access | (keep ? WRITE_OWNER_ : 0u), okw::file_open, options, &h);
+    // The owner is changed only where it is another's; a user who may not is refused then.
+    if (keep && r == okw::status_access_denied) r = open_relative(source_root, a, alen, access, okw::file_open, options, &h);
+    if (!okw::ok(r)) return okw::refused(r, source_root);
+    if (keep) {
+        const long k = keep_access(h, target_root, b, blen);
+        if (!okw::ok(k)) {
+            okw::NtClose(h);
+            // An owner this user may not name is the same refusal as any other.
+            return k == static_cast<long>(0xC000005A) /* INVALID_OWNER */ || k == static_cast<long>(0xC0000061) /* PRIVILEGE_NOT_HELD */
+                 ? static_cast<int>(kal_err_permission) : okw::refused(k, target_root);
+        }
+    }
 
     okw::wide_name w(b, blen);
     if (!w.ok) { okw::NtClose(h); return kal_err_invalid; }
@@ -1613,7 +1708,8 @@ static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
     };
     const unsigned long flags = info->flags;
     long n = rename(flags);
-    if (replace && n == static_cast<long>(0xC0000022) /* STATUS_ACCESS_DENIED */ && made_writable(target_root, b, blen)) n = rename(flags);
+    if (replace && n == okw::status_access_denied && made_writable(target_root, b, blen) == record::taken_back) n = rename(flags);
+    if (replace && n == okw::status_access_denied && held_by_another(target_root, b, blen)) n = okw::status_sharing_violation;
     okw::NtClose(h);
     kal_free(info, storage_bytes, alignof(okw::file_rename_information));
     if (!replace && n == static_cast<long>(0xC0000035) /* STATUS_OBJECT_NAME_COLLISION */)
@@ -1642,11 +1738,13 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
     if (!okw::acceptable(a, alen) || !okw::acceptable(b, blen)) return kal_err_invalid;
     if ((kal_fs_props(to) & KAL_FS_PROP_HARD_LINKS) == 0) return kal_err_not_supported;
     if (refused_write(target_root)) return kal_err_permission;
+    const okw::held_parts parts(target_root, b, blen);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), target_root);
 
     void* h = nullptr;
     const long r = open_relative(source_root, a, alen, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
                                  okw::file_open, okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
-    if (!okw::ok(r)) return okw::translate_nt(r);
+    if (!okw::ok(r)) return okw::refused(r, source_root);
     {
         okw::file_basic_information basic{};
         okw::io_status_block s{};
@@ -1685,8 +1783,10 @@ int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
 
 int kal_fs_rename_flags(kal_dir from, const char* a, kal_uintptr alen,
                         kal_dir to, const char* b, kal_uintptr blen, kal_uintptr flags) {
-    if ((flags & ~static_cast<kal_uintptr>(KAL_RENAME_NO_REPLACE)) != 0) return kal_err_invalid;
-    return rename_with(from, a, alen, to, b, blen, (flags & KAL_RENAME_NO_REPLACE) == 0);
+    if (flags != 0 && flags != KAL_RENAME_NO_REPLACE && flags != KAL_RENAME_KEEP_ACCESS) return kal_err_invalid;
+    const bool keep = flags == KAL_RENAME_KEEP_ACCESS;
+    if (keep && okw::is_open_directory(to.h) && (kal_fs_props(to) & KAL_FS_PROP_RENAME_KEEP_ACCESS) == 0) return kal_err_not_supported;
+    return rename_with(from, a, alen, to, b, blen, flags != KAL_RENAME_NO_REPLACE, keep);
 }
 
 int kal_fs_list_begin(kal_dir d, kal_uintptr* iter) {
@@ -1853,8 +1953,9 @@ int kal_fs_dir_attenuate(kal_dir d, const kal_dir_rights* rights, kal_dir* out) 
     if (!h || rights == nullptr || out == nullptr) return kal_err_invalid;
     // The fields before `record': two words of thirty-two bits and a flags word.
     if (rights->self_size < sizeof(kal_u32) * 2 + sizeof(kal_uintptr)) return kal_err_invalid;
-    constexpr kal_uintptr known = KAL_DIR_READ_ONLY | KAL_DIR_UNCHANGING | KAL_DIR_RECORDED;
+    constexpr kal_uintptr known = KAL_DIR_READ_ONLY | KAL_DIR_UNCHANGING | KAL_DIR_RECORDED | KAL_DIR_NO_RESOLVE;
     if ((rights->flags & ~known) != 0) return kal_err_invalid;
+    if ((rights->flags & KAL_DIR_NO_RESOLVE) != 0 && !okw::can_open_unled()) return kal_err_not_supported;
     void* record = nullptr;
     if (rights->flags & KAL_DIR_RECORDED) {
         if (rights->self_size < sizeof(kal_dir_rights)) return kal_err_invalid;
@@ -1941,11 +2042,19 @@ kal_uintptr kal_fs_props(kal_dir d) {
         const okw_u32 rights = okw::rights::of(h);
         return conservative | KAL_FS_PROP_RESOLVED_NAME | KAL_FS_PROP_ATTENUATE
              | ((rights & okw::rights::read_only) ? KAL_FS_PROP_READ_ONLY : 0u)
-             | ((rights & okw::rights::unchanging) ? KAL_FS_PROP_UNCHANGING : 0u);
+             | ((rights & okw::rights::unchanging) ? KAL_FS_PROP_UNCHANGING : 0u)
+             | ((rights & okw::rights::unled) ? KAL_FS_PROP_NO_RESOLVE : 0u);
     }
 
     kal_uintptr p = conservative;
-    if (a.info.attributes & okw::fs_case_sensitive_search) p |= KAL_FS_PROP_CASE_SENSITIVE;
+    // WHETHER NAMES THAT DIFFER ONLY IN CASE ARE TWO is asked of the directory (Windows 10 1803), which is one a person or
+    // the Linux subsystem marked so, and of no other. What the volume says of itself (FILE_CASE_SENSITIVE_SEARCH) is
+    // that it could keep them apart, and NTFS says it everywhere: until 0.24.11 that was taken for the answer.
+    unsigned long sensitive = 0;
+    if (okw::ok(okw::NtQueryInformationFile(h, &s, &sensitive, sizeof sensitive, okw::file_case_sensitive_information_class)) && (sensitive & 1u) != 0)
+        p |= KAL_FS_PROP_CASE_SENSITIVE;
+    // Who may use a file goes to the one that replaces it (0.24.11) where the volume records it.
+    if (a.info.attributes & okw::fs_persistent_acls) p |= KAL_FS_PROP_RENAME_KEEP_ACCESS;
 
     // LINKS ARE REPORTED AND ARE NOT MADE, AND THE ASYMMETRY IS THIS
     // IMPLEMENTATION'S RATHER THAN THE SPECIFICATION'S.
@@ -1988,6 +2097,7 @@ kal_uintptr kal_fs_props(kal_dir d) {
     p |= KAL_FS_PROP_ATTENUATE;
     if (rights & okw::rights::read_only)  p |= KAL_FS_PROP_READ_ONLY;
     if (rights & okw::rights::unchanging) p |= KAL_FS_PROP_UNCHANGING;
+    if (rights & okw::rights::unled)      p |= KAL_FS_PROP_NO_RESOLVE;
     // A listing gives size, time and identity where the volume keeps an
     // identity for each file that it can be opened by --- the one its listing
     // reports (0.23).
@@ -2011,6 +2121,12 @@ int kal_fs_dir_apart(kal_dir base, kal_dir kept, kal_dir* out) {
     if (!okw::is_open_directory(base.h) || !okw::is_open_directory(kept.h) || out == nullptr) return kal_err_invalid;
     return kal_err_not_supported;
 }
+// Nor is what was changed in one told, then (KAL_FS_PROP_APART_NAMES is not claimed).
+int kal_fs_apart_begin(kal_dir kept, const char* at, kal_uintptr len, kal_uintptr* iter) {
+    if (!okw::is_open_directory(kept.h) || iter == nullptr || (len != 0 && !okw::acceptable(at, len))) return kal_err_invalid;
+    return kal_err_not_supported;
+}
+int kal_fs_apart_next(kal_dir, kal_uintptr*, char*, kal_uintptr, kal_uintptr*, int*) { return kal_err_invalid; }
 
 // Nodes whose content is another name (K4, 0.13).
 //
@@ -2097,6 +2213,9 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
     if ((flags & ~static_cast<kal_uintptr>(KAL_FS_LINK_DIRECTORY)) != 0) return kal_err_invalid;
     if ((kal_fs_props(base) & KAL_FS_PROP_MAKE_LINKS) == 0) return kal_err_not_supported;
     if (refused_write(root)) return kal_err_permission;
+    // The system makes a link by a whole name.
+    const okw::held_parts parts(root, name, len);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), root);
 
     struct scratch { wchar_t dir[okw::kMaxName]; wchar_t link[okw::kMaxName];
                      wchar_t target[okw::kMaxName]; wchar_t resolved[okw::kMaxName];
@@ -2216,7 +2335,7 @@ kal_intptr kal_fs_resolved_name(kal_dir base, const char* name, kal_uintptr len,
     const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
                                  okw::file_open_for_backup_intent, &h);
     if (!okw::ok(r)) {
-        const int e = okw::translate_nt(r);
+        const int e = okw::refused(r, root);
         if (rights && (e == kal_err_not_found || e == kal_err_not_directory)) asked(root, false, name, len);
         return -e;
     }
@@ -2239,7 +2358,7 @@ kal_intptr kal_fs_link_read(kal_dir base, const char* name, kal_uintptr len,
     void* h = nullptr;
     const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
                                  okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
-    if (!okw::ok(r)) return -okw::translate_nt(r);
+    if (!okw::ok(r)) return -okw::refused(r, root);
     link_words w;
     const int e = words_of(h, w);
     okw::NtClose(h);

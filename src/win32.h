@@ -176,6 +176,11 @@ enum : DWORD {
     DELETE        = 0x00010000u,
     FILE_SHARE_READ   = 0x1, FILE_SHARE_WRITE = 0x2, FILE_SHARE_DELETE = 0x4,
 
+    // Who may use a node (0.24.11): to read its descriptor, to change its list, to name its owner.
+    READ_CONTROL_         = 0x00020000,
+    WRITE_DAC_            = 0x00040000,
+    WRITE_OWNER_          = 0x00080000,
+
     // The access rights this package asks for, and the two composites the
     // system documents. A composite written as its own number rather than
     // assembled here: assembling it would be this file deciding what the system
@@ -375,6 +380,8 @@ OKW_IMPORT BOOL   OKW_API ReleaseSemaphore(HANDLE, LONG, LONG*);
 OKW_IMPORT BOOL   OKW_API RegisterWaitForSingleObject(HANDLE*, HANDLE, void (OKW_API*)(LPVOID, unsigned char), LPVOID, ULONG, ULONG);
 OKW_IMPORT BOOL   OKW_API GetOverlappedResult(HANDLE, OVERLAPPED*, DWORD*, BOOL);
 OKW_IMPORT BOOL   OKW_API CancelIoEx(HANDLE, OVERLAPPED*);
+// A directory's names (0.24.11, openkal 0.27.6): completes once one has changed.
+OKW_IMPORT BOOL   OKW_API ReadDirectoryChangesW(HANDLE, LPVOID, DWORD, BOOL, DWORD, DWORD*, OVERLAPPED*, LPVOID);
 OKW_IMPORT BOOL   OKW_API SetFilePointerEx(HANDLE, LARGE_INTEGER, LARGE_INTEGER*, DWORD);
 OKW_IMPORT HANDLE OKW_API CreateFileW(LPCWSTR, DWORD, DWORD, SECURITY_ATTRIBUTES*,
                            DWORD, DWORD, HANDLE);
@@ -926,4 +933,10 @@ using pfn_WSARecvFrom = int (OKW_API*)(SOCKET, WSABUF_*, DWORD, DWORD*, DWORD*,
 using pfn_WSAIoctl    = int (OKW_API*)(SOCKET, DWORD, void*, DWORD, void*, DWORD, DWORD*,
                                        OVERLAPPED*, LPVOID);
 using pfn_setsockopt  = int (OKW_API*)(SOCKET, int, int, const char*, int);
+// A connect within a bound (0.24.11): `select' and not `WSAPoll', which says nothing of a connect that failed before
+// Windows 10 2004. The set's count is the first field here, and a set is an array of sockets.
+struct ksocket_set { unsigned n; SOCKET s[64]; };
+struct ktimeval { long sec, usec; };
+using pfn_getsockopt  = int (OKW_API*)(SOCKET, int, int, char*, int*);
+using pfn_select      = int (OKW_API*)(int, ksocket_set*, ksocket_set*, ksocket_set*, const ktimeval*);
 using pfn_AcceptEx    = BOOL (OKW_API*)(SOCKET, SOCKET, void*, DWORD, DWORD, DWORD, DWORD*, OVERLAPPED*);

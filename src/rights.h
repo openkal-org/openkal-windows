@@ -14,6 +14,7 @@ namespace okw::rights {
 inline constexpr okw_u32 read_only  = 1u;   // KAL_DIR_READ_ONLY
 inline constexpr okw_u32 unchanging = 2u;   // KAL_DIR_UNCHANGING
 inline constexpr okw_u32 recorded   = 4u;   // KAL_DIR_RECORDED
+inline constexpr okw_u32 unled      = 8u;   // KAL_DIR_NO_RESOLVE (0.24.11, names.h)
 
 extern volatile bool g_any;
 

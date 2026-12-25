@@ -51,7 +51,6 @@ int translate_win32(unsigned long e) {
         case ERROR_HANDLE_DISK_FULL:        return kal_err_no_space;
         case ERROR_ACCESS_DENIED:
         case ERROR_WRITE_PROTECT:
-        case ERROR_SHARING_VIOLATION:
         case ERROR_USER_MAPPED_FILE:        return kal_err_permission;
         case ERROR_CALL_NOT_IMPLEMENTED:
         case ERROR_NOT_SUPPORTED:
@@ -86,9 +85,13 @@ int translate_win32(unsigned long e) {
         // device rather than a conflict with another holder --- and a caller
         // reading that would stop rather than retry.
         //
-        // It is distinct from ERROR_SHARING_VIOLATION above, which stays
-        // `permission': that one is a conflict over how a file was OPENED and
-        // is not resolved by asking again.
+        // A FILE ANOTHER PROGRAM HOLDS IS THE SAME ANSWER (0.24.11). It was
+        // opened by one that shares it with nobody who wants what is asked for,
+        // and that lasts as long as that program holds it. Until then it was
+        // `permission', as for a file this user may not use, and a caller that
+        // met a scanner or a compiler still at its output gave up, where one
+        // told apart asks again or says who it waits for.
+        case ERROR_SHARING_VIOLATION:
         case ERROR_LOCK_VIOLATION:          return kal_err_again;
         case ERROR_IO_PENDING:              return kal_err_again;
         default:                            return kal_err_io;
