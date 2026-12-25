@@ -8,7 +8,8 @@
 // reported. Memory that may not be there --- a frame of a broken chain --- is
 // read through ReadProcessMemory, which refuses where a load would fault again,
 // and nothing is allocated: a program that faulted may have done so inside its
-// allocator. An exhausted stack is reported from a context of its own.
+// allocator. An exhausted stack is reported from a context of its own, and each
+// context keeps back what this system needs to say that it is exhausted.
 //
 // SAMPLES are taken by a context of this program's own, which suspends each
 // other context that used the processor since the last tick, reads where it
@@ -375,8 +376,29 @@ long OKW_API ending(EXCEPTION_POINTERS_* e) {
 // INSTALLED AT INCEPTION, for every program of this implementation. Another's
 // process keeps the treatment of faults it has (0.24.8), and none is claimed
 // (`okw_debug_props').
-OKW_START_FN(install_fault_report) { if (!okw::lent()) g_before = SetUnhandledExceptionFilter(&ending); }
+OKW_START_FN(install_fault_report) {
+    if (okw::lent()) return;
+    g_before = SetUnhandledExceptionFilter(&ending);
+    okw::keep_stack_for_a_report();
+}
 OKW_AT_START(install_fault_report);
+
+}  // namespace
+
+// WHAT IS KEPT BACK OF A STACK (0.24.9). The exception that says a stack is
+// exhausted is dispatched on that stack, where this system leaves a page unless
+// it is asked for more: dispatching it, and finding the filter above, exhausted
+// the stack again, and the program ended with STATUS_STACK_OVERFLOW and without
+// a word (measured on Windows Server 2022: mcpp under a runner of 1 MiB). The
+// program's first context asks at inception and every other one as it starts;
+// what a context asked for is above it (task.cpp, kSlack).
+void okw::keep_stack_for_a_report() {
+    if (okw::lent()) return;
+    DWORD bytes = 64 * 1024;
+    SetThreadStackGuarantee(&bytes);
+}
+
+namespace {
 
 // --- touches (0.23) ------------------------------------------------------------------
 //

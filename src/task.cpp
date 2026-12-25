@@ -25,6 +25,7 @@ struct context {
 
 DWORD __stdcall run(void* p) {
     auto* c = static_cast<context*>(p);
+    okw::keep_stack_for_a_report();
     c->entry(c->arg);
     return 0;
 }
@@ -43,7 +44,8 @@ DWORD __stdcall run(void* p) {
 constexpr unsigned long long kDefaultStack = 8ull * 1024u * 1024u;
 
 // What a request for `want' bytes is reserved as. The bounds this environment
-// reports to the context include the pages it keeps for its guard, so the
+// reports to the context include the pages it keeps for its guard and what is
+// kept back for the report of an exhausted stack (observe.cpp), so the
 // reservation exceeds the request by more than those; what the context is told
 // by kal_task_stack is then at least what it asked for.
 constexpr unsigned long long kSlack = 256u * 1024u;

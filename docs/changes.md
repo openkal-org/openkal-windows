@@ -2,6 +2,13 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.9 adds
+
+Corrected: a program whose stack is exhausted says so before it ends, as it says of every other fault, and where it stood.
+This system dispatches the exception on the exhausted stack and leaves a page of it for that; the page did not suffice, and
+the program ended with `STATUS_STACK_OVERFLOW` and without a word. Each context keeps 64 KiB back (`src/observe.cpp`), above
+what it asked for. Another's process is left as it is.
+
 ## What 0.24.8 adds (openkal 0.27.5)
 
 A program of this system that uses a library written above openkal states so by defining

@@ -108,6 +108,7 @@ SetInformationJobObject
 SetLastError
 SetNamedPipeHandleState
 SetThreadPriority
+SetThreadStackGuarantee
 SetUnhandledExceptionFilter
 SetWaitableTimer
 Sleep
