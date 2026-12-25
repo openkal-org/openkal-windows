@@ -45,6 +45,13 @@
 //
 // WHERE THE SYSTEM HAS NO PLACEHOLDERS a region is an allocation of its own, as
 // it was before 0.19.0, and KAL_EXEC_PROP_FILE is not claimed.
+//
+// SO IT IS IN A PROCESS A DEBUGGER HOLDS as it takes its first region (0.24.8).
+// A debugger writes its breakpoints into the code. This system lets it into an
+// allocation, and into the code of its own libraries, whose pages it makes
+// writable for the length of the write; a view it refuses once the view is to be
+// read and executed, whatever access the view and its section were given
+// (WriteProcessMemory, error 998; measured on builds 20348 and 26100).
 
 namespace {
 
@@ -118,7 +125,7 @@ const calls& placeholders() {
         g_calls.unmap2 = reinterpret_cast<pfn_UnmapViewOfFile2_>(okw::system_function(kernelbase, "UnmapViewOfFile2"));
         g_calls.prefetch = reinterpret_cast<pfn_PrefetchVirtualMemory_>(
             okw::system_function(kernelbase, "PrefetchVirtualMemory"));
-        g_calls.usable = g_calls.alloc2 && g_calls.map3 && g_calls.unmap2 && works(g_calls);
+        g_calls.usable = !IsDebuggerPresent() && g_calls.alloc2 && g_calls.map3 && g_calls.unmap2 && works(g_calls);
         okw::atomic::store(&g_calls_known, 1);
     }
     ReleaseSRWLockExclusive(&g_calls_lock);

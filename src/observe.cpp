@@ -17,6 +17,7 @@
 // may hold the lock an allocation takes.
 #include "win.h"
 #include "internal.h"
+#include "lent.h"
 #include <openkal/debug.h>
 #include <openkal/exec.h>
 #include <openkal/prof.h>
@@ -371,8 +372,10 @@ long OKW_API ending(EXCEPTION_POINTERS_* e) {
     return earlier;
 }
 
-// INSTALLED AT INCEPTION, for every program of this implementation.
-OKW_START_FN(install_fault_report) { g_before = SetUnhandledExceptionFilter(&ending); }
+// INSTALLED AT INCEPTION, for every program of this implementation. Another's
+// process keeps the treatment of faults it has (0.24.8), and none is claimed
+// (`okw_debug_props').
+OKW_START_FN(install_fault_report) { if (!okw::lent()) g_before = SetUnhandledExceptionFilter(&ending); }
 OKW_AT_START(install_fault_report);
 
 // --- touches (0.23) ------------------------------------------------------------------
@@ -581,7 +584,7 @@ DWORD OKW_API sampler(LPVOID) {
 
 extern "C" {
 
-kal_uintptr okw_debug_props(void) { return KAL_DEBUG_PROP_FAULT_REPORT; }
+kal_uintptr okw_debug_props(void) { return okw::lent() ? 0u : KAL_DEBUG_PROP_FAULT_REPORT; }
 
 // AN ADDRESS NAMED (0.23 for a program of this environment): the file that
 // holds it --- an image a loader made a region's part, the program, a library
@@ -605,9 +608,12 @@ int  kal_prof_active(void) { return 0; }
 int  kal_prof_counter(const char*, kal_uintptr, const volatile kal_u64*) { return kal_ok; }
 void kal_prof_mark(const char*, kal_uintptr, int) {}
 
-kal_uintptr okw_prof_props(void) { return KAL_PROF_PROP_SAMPLES | KAL_PROF_PROP_TOUCHES; }
+// The one stops every context of the process in turn, the other has faults that are its own
+// to resolve. Neither is done in another's (0.24.8).
+kal_uintptr okw_prof_props(void) { return okw::lent() ? 0u : KAL_PROF_PROP_SAMPLES | KAL_PROF_PROP_TOUCHES; }
 
 int kal_prof_sample_begin(kal_u32 per_second) {
+    if (okw::lent()) return kal_err_not_supported;
     if (per_second == 0 || per_second > 10000) return kal_err_invalid;
     if (okw::atomic::exchange(&g_ring.on, 1) != 0) return kal_err_again;
     if (!g_ring.slots) {
@@ -653,6 +659,7 @@ int kal_prof_sample_end(void) {
 
 // TOUCHES (0.23).
 int kal_prof_touch_begin(const void* at, kal_uintptr size) {
+    if (okw::lent()) return kal_err_not_supported;
     const okw_uptr g = kal_exec_granularity();
     const okw_uptr from = reinterpret_cast<okw_uptr>(at);
     if (size == 0 || (from & (g - 1)) != 0 || (size & (g - 1)) != 0) return kal_err_invalid;

@@ -484,6 +484,7 @@ OKW_IMPORT int    OKW_API WideCharToMultiByte(UINT, DWORD, LPCWSTR, int, LPSTR, 
 // specification targets, and the third is the one that matters on a processor
 // whose instruction path does not see the data path's writes.
 OKW_IMPORT LPVOID OKW_API VirtualAlloc(LPVOID, unsigned long long, DWORD, DWORD);
+OKW_IMPORT BOOL   OKW_API IsDebuggerPresent(void);
 
 // A part of a file in the address space, for openkal.map. The section object
 // is closed as soon as its view exists, which keeps it alive; a view is

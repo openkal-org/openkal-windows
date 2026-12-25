@@ -37,6 +37,7 @@
 // system's directory when the directory is first brought up to date, so a
 // program that never reads it never maps them.
 #include "etc.h"
+#include "lent.h"
 #include <openkal/env.h>
 #include <openkal/memory.h>
 #include <openkal/time.h>
@@ -722,12 +723,15 @@ void* open() {
     if (!ours) return nullptr;
     void* etc = subdirectory(ours, L"etc");
     okw::NtClose(ours);
-    if (etc) g_dir = etc;
+    if (etc && !lent()) g_dir = etc;
     return etc;
 }
 
 void before(void* root) {
-    if (root == nullptr || root != g_dir) return;
+    if (root != nullptr && root == g_dir) bring_up_to_date(root);
+}
+
+void bring_up_to_date(void* root) {
     const long long last = okw::atomic::load(&g_refreshed);
     if (last != 0 && kal_time_monotonic() + 1 - static_cast<okw_u64>(last) < kNamesPeriod) return;
     AcquireSRWLockExclusive(&g_lock);

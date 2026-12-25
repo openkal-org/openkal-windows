@@ -281,6 +281,16 @@ jobs:
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
             full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send $extra
 
+      # THE SAME IN A PROCESS THAT IS ANOTHER'S (openkal 0.27.5, clause 10.2): the statement
+      # is one of the link, so it is another program. Optimised, since a compiler that had
+      # taken the default for the value would show it here and not in the build above.
+      - name: Every interface, in a process that is another's
+        run: |
+          extra=''
+          [ -n '${{ matrix.target }}' ] && extra='--target ${{ matrix.target }}'
+          OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,lent $extra --release
+
       # run-conformance.sh above has already pointed the manifest at the
       # specification's working tree and restored it through a trap; this
       # package's own tests want the same working tree, so the substitution is
@@ -589,10 +599,12 @@ jobs:
           #   __libc_start_main, main           the hand-over, undefined here by
           #     construction.
           #   kal_*, _ZN3okw*                   the interface and this package.
+          #   openkal_process_lent, _own        what the program states of its
+          #     process (clause 10.2), constants whose defaults are this package's.
           #   __chkstk_ms, __udivti3, ...       the compiler's own support
           #     routines, which are in the compiler's library and not in a C
           #     runtime.
-          permitted='^(__imp_[A-Za-z0-9_]+|Nt[A-Za-z]+|Rtl[A-Za-z]+|WaitOnAddress|WakeByAddress(All|Single)|memcpy|memmove|memset|memcmp|__libc_start_main|main|kal_[a-z_]+|okw_[a-z_]+|_ZN3okw.*|_*chkstk[a-z_]*|__udiv[a-z0-9]*|__umod[a-z0-9]*|__divti3|__modti3|_GLOBAL_OFFSET_TABLE_)$'
+          permitted='^(__imp_[A-Za-z0-9_]+|Nt[A-Za-z]+|Rtl[A-Za-z]+|WaitOnAddress|WakeByAddress(All|Single)|memcpy|memmove|memset|memcmp|__libc_start_main|main|kal_[a-z_]+|okw_[a-z_]+|openkal_process_(lent|own)|_ZN3okw.*|_*chkstk[a-z_]*|__udiv[a-z0-9]*|__umod[a-z0-9]*|__divti3|__modti3|_GLOBAL_OFFSET_TABLE_)$'
           bad=0
           for s in $(nm --undefined-only $objs | awk '{print $2}' | sort -u); do
             [ -n "$s" ] || continue

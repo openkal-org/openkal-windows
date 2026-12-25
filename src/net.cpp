@@ -1,6 +1,7 @@
 #include "win.h"
 #include "internal.h"
 #include "endpoint.h"
+#include "lent.h"
 #include <openkal/conn.h>
 #include <openkal/memory.h>
 
@@ -96,7 +97,7 @@ int report_address(bool peer, SOCKET s, kal_endpoint* out) {
 // process --- so the name is the directory's own, as the system resolves it,
 // joined with the name. The address holds 108 bytes.
 int at_name(kal_dir base, const char* name, kal_uintptr len, bool listen, kal_uintptr& out) {
-    void* dir = okw::unpack(base.h);
+    const okw::directory dir(base.h);
     if (!dir || len == 0 || !okw::acceptable(name, len)) return kal_err_invalid;
     for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') return kal_err_invalid;
     if ((kal_fs_props(base) & KAL_FS_PROP_LOCAL_ENDPOINT) == 0) return kal_err_not_supported;

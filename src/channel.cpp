@@ -35,6 +35,7 @@
 #include "internal.h"
 #include "handle.h"
 #include "rights.h"
+#include "lent.h"
 #include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -99,12 +100,13 @@ bool is_channel(HANDLE h) {
     return GetNamedPipeInfo(h, &flags, nullptr, nullptr, nullptr) && (flags & PIPE_TYPE_MESSAGE) != 0;
 }
 
-// The system's handle a carried handle names, or null when it does not name one.
-HANDLE handle_of(const kal_handle& c) {
+// The system's handle a carried handle names, or null when it does not name one. A directory's
+// is `dir', which the caller keeps until the handle is duplicated.
+HANDLE handle_of(const kal_handle& c, okw::directory& dir) {
     switch (c.kind) {
         case KAL_KIND_STREAM:
         case KAL_KIND_STREAM_OWNED: return reinterpret_cast<HANDLE>(c.h);   // a stream is the handle itself
-        case KAL_KIND_DIR:
+        case KAL_KIND_DIR:     return static_cast<HANDLE>(dir.open(c.h));
         case KAL_KIND_FILE:    return static_cast<HANDLE>(okw::unpack(c.h));
         case KAL_KIND_CONN: {   // a message-shaped connection; a stream-shaped one travels as its stream
             if (!okw::message_conn(c.h)) return nullptr;
@@ -205,9 +207,10 @@ int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* ha
     if ((len > 0 && bytes == nullptr) || (count > 0 && handles == nullptr)) return kal_err_invalid;
     if (len > kMaxBytes || count > kMaxHandles) return kal_err_invalid;
     HANDLE sources[kMaxHandles];
+    okw::directory dirs[kMaxHandles];
     kal_u32 words[kMaxHandles];
     for (kal_uintptr i = 0; i < count; ++i) {
-        sources[i] = handle_of(handles[i]);
+        sources[i] = handle_of(handles[i], dirs[i]);
         if (sources[i] == nullptr || sources[i] == INVALID_HANDLE_VALUE) return kal_err_invalid;
         words[i] = static_cast<kal_u32>(handles[i].kind);
         // Only a kept unit is carried (openkal 0.27.4, clause 7.26).

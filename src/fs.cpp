@@ -4,6 +4,8 @@
 #include "etc.h"
 #include "handle.h"
 #include "rights.h"
+#include "lent.h"
+#include "locks.h"
 #include <openkal/env.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -206,6 +208,18 @@ bool granted(preopen* t, kal_uintptr* n) {
     return true;
 }
 
+// `\??\UNC', the object manager's name for the root of the network's names.
+constexpr wchar_t kNetwork[] = { L'\\', L'?', L'?', L'\\', L'U', L'N', L'C', L'\\', 0 };
+
+// What the table gives for a directory it opened: the handle, or, in another's process, the
+// word that names the directory, which is not held there (0.24.8, lent.h). That it could be
+// opened says that it is there to be given.
+okw_uptr supplied(void* h, okw_uptr which) {
+    if (!okw::lent()) return okw::pack(h);
+    CloseHandle(h);
+    return okw::named_word(which);
+}
+
 preopen* table(kal_uintptr* count) {
     static preopen t[kMaxPreopens];
     static kal_uintptr used = 0;
@@ -227,7 +241,7 @@ preopen* table(kal_uintptr* count) {
             if (h == INVALID_HANDLE_VALUE) continue;
             preopen& slot = t[used];
             slot.len = okw::narrow(root, 2, slot.name, sizeof slot.name);
-            slot.handle = okw::pack(h);
+            slot.handle = supplied(h, okw::kVolumeA + static_cast<okw_uptr>(d));
             ++used;
         }
         g_drives_seen = now;
@@ -235,7 +249,8 @@ preopen* table(kal_uintptr* count) {
     }
     if (!opened) {
         AcquireSRWLockExclusive(&g_table_lock);
-        if (!opened && granted(t, &used)) { g_granted = true; opened = true; }
+        // What a starter granted another's process is that program's, which does not know of it.
+        if (!opened && !okw::lent() && granted(t, &used)) { g_granted = true; opened = true; }
         ReleaseSRWLockExclusive(&g_table_lock);
     }
     if (!opened) {
@@ -246,20 +261,23 @@ preopen* table(kal_uintptr* count) {
         // much of it as openkal's naming wants: a volume is opened as "X:\\"
         // and reported as "X:", so that the remainder of an absolute name
         // beneath it does not begin with a separator.
-        const auto add = [](preopen& slot, const wchar_t* open_by, DWORD report) {
+        const auto add = [](preopen& slot, const wchar_t* open_by, DWORD report, okw_uptr which) {
             void* h = CreateFileW(open_by, FILE_LIST_DIRECTORY | GENERIC_READ,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                   nullptr, OPEN_EXISTING,
                                   FILE_FLAG_BACKUP_SEMANTICS, nullptr);
             if (h == INVALID_HANDLE_VALUE) return false;
             slot.len = okw::narrow(open_by, report, slot.name, sizeof slot.name);
-            slot.handle = okw::pack(h);
+            slot.handle = supplied(h, which);
             return true;
         };
 
         wchar_t cwd[okw::kMaxName];
-        const DWORD n = GetCurrentDirectoryW(okw::kMaxName, cwd);
-        if (n > 0 && n < okw::kMaxName && add(t[used], cwd, n)) ++used;
+        const DWORD n = okw::lent() ? 0 : GetCurrentDirectoryW(okw::kMaxName, cwd);
+        // The first of another's process is there whatever the program works in, and is given
+        // its name when it is asked for (`kal_fs_preopen').
+        if (okw::lent()) t[used++].handle = okw::named_word(okw::kWorkingDirectory);
+        if (n > 0 && n < okw::kMaxName && add(t[used], cwd, n, okw::kWorkingDirectory)) ++used;
 
         // The volumes, in the form this environment reports them: a run of
         // strings, each terminated, the run terminated again.
@@ -274,7 +292,8 @@ preopen* table(kal_uintptr* count) {
                 // supplied name that is a prefix of it and the remainder does
                 // not begin with one.
                 const DWORD keep = (length >= 3 && p[length - 1] == L'\\') ? length - 1 : length;
-                if (add(t[used], p, keep)) ++used;
+                const wchar_t letter = static_cast<wchar_t>(p[0] & ~0x20);
+                if (letter >= L'A' && letter <= L'Z' && add(t[used], p, keep, okw::kVolumeA + (letter - L'A'))) ++used;
                 p += length + 1;
             }
         }
@@ -284,12 +303,11 @@ preopen* table(kal_uintptr* count) {
         // reach it. The object manager names the redirector's root `\??\UNC',
         // and a name beneath it is opened relative to it like any other; it is
         // reported as `//', which is how such a name begins.
-        static const wchar_t unc[] = { L'\\', L'?', L'?', L'\\', L'U', L'N', L'C', L'\\', 0 };
         if (used < kMaxPreopens) {
-            if (void* h = open_nt_directory(unc, 7 * sizeof(wchar_t))) {
+            if (void* h = open_nt_directory(kNetwork, 7 * sizeof(wchar_t))) {
                 t[used].name[0] = '/'; t[used].name[1] = '/'; t[used].name[2] = 0;
                 t[used].len = 2;
-                t[used].handle = okw::pack(h);
+                t[used].handle = supplied(h, okw::kNetworkNames);
                 ++used;
             }
         }
@@ -303,7 +321,7 @@ preopen* table(kal_uintptr* count) {
                 const char name[] = "/etc";
                 for (int i = 0; i < 5; ++i) t[used].name[i] = name[i];
                 t[used].len = 4;
-                t[used].handle = okw::pack(h);
+                t[used].handle = supplied(h, okw::kEtc);
                 ++used;
             }
         }
@@ -316,7 +334,6 @@ preopen* table(kal_uintptr* count) {
     return t;
 }
 
-void* dir_handle(kal_dir d) { return okw::unpack(d.h); }
 void* file_handle(kal_file f) { return okw::unpack(f.h); }
 
 // The second handle of a file, for transfers at an offset (openkal 0.20, see
@@ -408,6 +425,68 @@ int kind_of(unsigned long attributes, unsigned long tag) {
     return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? kal_node_directory : kal_node_file;
 }
 
+// The words of a reparse point as a link has them; the two records differ by the second's flags.
+struct reparse_mount_point {
+    DWORD tag; unsigned short length; unsigned short reserved;
+    unsigned short substitute_offset, substitute_length, print_offset, print_length;
+    wchar_t buffer[1];
+};
+struct reparse_symlink {
+    DWORD tag; unsigned short length; unsigned short reserved;
+    unsigned short substitute_offset, substitute_length, print_offset, print_length;
+    unsigned long flags;
+    wchar_t buffer[1];
+};
+struct link_words {
+    alignas(8) unsigned char bytes[16384];
+    const wchar_t* text;
+    okw_uptr n;
+};
+
+bool begins(const wchar_t* text, okw_uptr n, const wchar_t* with) {
+    for (okw_uptr i = 0; with[i]; ++i) if (i >= n || text[i] != with[i]) return false;
+    return true;
+}
+
+// What the node opened as itself goes on to. `kal_err_invalid' where it is no link. A VOLUME MOUNTED
+// AT A DIRECTORY (0.24.8) is none: it has a junction's reparse point, and what that says is the volume,
+// which is no name; the node is a directory, as it is on every other system.
+int words_of(void* h, link_words& w) {
+    DWORD got = 0;
+    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, nullptr, 0, w.bytes, sizeof w.bytes, &got, nullptr)) {
+        const DWORD why = GetLastError();
+        return why == 4390 /* ERROR_NOT_A_REPARSE_POINT */ ? kal_err_invalid : okw::translate_win32(why);
+    }
+    const DWORD tag = *reinterpret_cast<const DWORD*>(w.bytes);
+    bool strip = false;
+    if (tag == IO_REPARSE_TAG_SYMLINK) {
+        const auto* s = reinterpret_cast<const reparse_symlink*>(w.bytes);
+        if (s->print_length) { w.text = s->buffer + s->print_offset / 2; w.n = s->print_length / 2; }
+        else { w.text = s->buffer + s->substitute_offset / 2; w.n = s->substitute_length / 2; strip = (s->flags & 1u) == 0; }
+    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
+        const auto* m = reinterpret_cast<const reparse_mount_point*>(w.bytes);
+        if (begins(m->buffer + m->substitute_offset / 2, m->substitute_length / 2, L"\\??\\Volume{")) return kal_err_invalid;
+        if (m->print_length) { w.text = m->buffer + m->print_offset / 2; w.n = m->print_length / 2; }
+        else { w.text = m->buffer + m->substitute_offset / 2; w.n = m->substitute_length / 2; strip = true; }
+    } else {
+        return kal_err_invalid;
+    }
+    if (strip && begins(w.text, w.n, L"\\??\\")) { w.text += 4; w.n -= 4; }
+    return kal_ok;
+}
+
+// Whether a node with a junction's reparse point is a volume's directory. In no caller's frame: the
+// words of a link are long, and every enquiry about a node passes by its callers.
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#else
+[[gnu::noinline]]
+#endif
+bool mounted(void* h) {
+    link_words w;
+    return words_of(h, w) == kal_err_invalid;
+}
+
 unsigned long tag_of(void* h) {
     struct { unsigned long attributes, tag; } about{};
     okw::io_status_block s{};
@@ -466,6 +545,7 @@ int fill(void* h, kal_u32 wanted, kal_node_info* out) {
     v.size        = static_cast<kal_u64>(standard.end_of_file);
     v.modified_ns = to_nanoseconds(basic.last_write_time);
     v.kind = kind_of(basic.attributes, tag);
+    if (v.kind == kal_node_link && tag == IO_REPARSE_TAG_MOUNT_POINT && mounted(h)) v.kind = kal_node_directory;
     v.writable = (basic.attributes & FILE_ATTRIBUTE_READONLY) ? 0 : 1;
 
     // THE IDENTITY IS TWO WORDS BECAUSE ONE IS NOT ENOUGH, AND THIS
@@ -533,7 +613,7 @@ void fill_absent(kal_node_info* out) {
 // each other's entries.
 struct listing {
     void*    handle;
-    void*    dir;      // the handle of the directory it was begun upon
+    okw_uptr dir;      // the handle of the directory it was begun upon
     listing* next;
     int      busy;     // a context is inside kal_fs_list_next with it
     int      doomed;   // its directory was closed while it was busy
@@ -586,7 +666,7 @@ void listing_release(listing* s) {
 // clause 6.6 requires that concurrent operations upon one handle not damage
 // this implementation's state, and freeing a buffer the system is writing into
 // would.
-void listings_end(void* dir) {
+void listings_end(okw_uptr dir) {
     listing* done = nullptr;
     AcquireSRWLockExclusive(&g_listings_lock);
     for (listing** p = &g_listings; *p != nullptr;) {
@@ -602,7 +682,7 @@ void listings_end(void* dir) {
 // Takes `s' for the calling context, or reports that it is not an open listing
 // of `dir'. The word is found among the open listings rather than read through,
 // so a stale iterator is refused rather than followed.
-bool listing_take(listing* s, void* dir) {
+bool listing_take(listing* s, okw_uptr dir) {
     for (;;) {
         AcquireSRWLockExclusive(&g_listings_lock);
         listing* p = g_listings;
@@ -632,6 +712,25 @@ void listing_give(listing* s, bool ended) {
 }  // namespace
 
 namespace okw {
+// THE DIRECTORIES OF ANOTHER'S PROCESS (0.24.8, lent.h), opened as the table opens its own.
+void* open_named(okw_uptr w) {
+    const okw_uptr which = w >> 2;
+    if (which == kNetworkNames) return open_nt_directory(kNetwork, 7 * sizeof(wchar_t));
+    if (which == kEtc) {
+        void* h = etc::open();
+        if (h != nullptr) etc::bring_up_to_date(h);
+        return h;
+    }
+    wchar_t name[kMaxName] = { static_cast<wchar_t>(L'A' + (which - kVolumeA)), L':', L'\\', 0 };
+    if (which == kWorkingDirectory) {
+        const DWORD n = GetCurrentDirectoryW(kMaxName, name);
+        if (n == 0 || n >= kMaxName) return nullptr;
+    }
+    void* h = CreateFileW(name, FILE_LIST_DIRECTORY | GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    return h == INVALID_HANDLE_VALUE ? nullptr : h;
+}
+
 // The two words of a node's identity (the volume's serial number and the file's
 // index on it), by the enquiry `fill' makes: what a start compares to know that
 // a name it gives opens the directory a handle is (process.cpp, `given_name').
@@ -696,12 +795,21 @@ int kal_fs_preopen(kal_uintptr index, kal_dir* out,
     if (index >= n || out == nullptr) return kal_err_invalid;
     if (t[index].handle == 0) return kal_err_permission;
     *out = kal_dir{ t[index].handle };
+    if (t[index].handle == okw::named_word(okw::kWorkingDirectory)) {
+        // Another's process: the directory the program works in now, by its name.
+        wchar_t cwd[okw::kMaxName];
+        char name[okw::kMaxName];
+        const DWORD k = GetCurrentDirectoryW(okw::kMaxName, cwd);
+        const okw_uptr named = k == 0 || k >= okw::kMaxName ? 0 : okw::narrow(cwd, k, name, sizeof name);
+        put_name(named == 0 ? "." : name, named == 0 ? 1 : named, name_out, name_cap, name_len);
+        return kal_ok;
+    }
     put_name(t[index].name, t[index].len, name_out, name_cap, name_len);
     return kal_ok;
 }
 
 int kal_fs_open_dir(kal_dir base, const char* name, kal_uintptr len, kal_dir* out) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || out == nullptr || !okw::acceptable(name, len)) return kal_err_invalid;
     okw::etc::before(root);
     const okw_u32 rights = okw::rights::of(root);
@@ -731,7 +839,7 @@ int kal_fs_open_dir(kal_dir base, const char* name, kal_uintptr len, kal_dir* ou
 int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
                 kal_uintptr flags, kal_file* out) {
     if (flags & KAL_OPEN_ANONYMOUS) return anonymous_file(len, out);
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || out == nullptr || !okw::acceptable(name, len)) return kal_err_invalid;
     okw::etc::before(root);
 
@@ -816,11 +924,9 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
 }
 
 void okw_fs_close_dir(kal_dir d) {
-    void* h = dir_handle(d);
+    void* h = okw::unpack(d.h);
     if (!h) return;
-    // Before the close, because after it the same value may already name
-    // another directory whose enumerations are not this one's.
-    listings_end(h);
+    listings_end(d.h);
     okw::rights::forget(h);
     okw::retire(d.h); okw::NtClose(h);
 }
@@ -835,6 +941,7 @@ void okw_fs_close_file(kal_file f) {
         ReleaseSRWLockExclusive(&g_positional_lock);
         if (second) okw::NtClose(second);
     }
+    okw::locks::forget(h);
     okw::retire(f.h); okw::NtClose(h);
 }
 
@@ -912,6 +1019,23 @@ void positional_for(void* h, positional& p) {
     }
     p.h = have; p.borrowed = true;
 }
+
+// A range the first handle has locked is refused to the second, which is another holder to the system.
+// The transfer is then the first's, and its position put back. A transfer without an offset that another
+// context makes upon the file meanwhile would begin elsewhere; it holds the lock, and is one program.
+SRWLOCK_ g_own_position{};
+struct first_handle {
+    void* h;
+    LARGE_INTEGER at{};
+    explicit first_handle(void* file) : h(file) {
+        AcquireSRWLockExclusive(&g_own_position);
+        SetFilePointerEx(h, LARGE_INTEGER{}, &at, FILE_CURRENT);
+    }
+    ~first_handle() {
+        SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
+        ReleaseSRWLockExclusive(&g_own_position);
+    }
+};
 }  // namespace
 
 kal_intptr kal_fs_read_at(kal_file f, void* buf, kal_uintptr len, kal_u64 offset) {
@@ -926,9 +1050,13 @@ kal_intptr kal_fs_read_at(kal_file f, void* buf, kal_uintptr len, kal_u64 offset
     const DWORD want = len > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(len);
     DWORD got = 0;
     if (!ReadFile(p.h, buf, want, &got, &ov)) {
-        const DWORD err = GetLastError();
+        DWORD err = GetLastError();
+        if (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, offset, offset + want)) {
+            const first_handle own(h);
+            err = ReadFile(h, buf, want, &got, &ov) ? 0 : GetLastError();
+        }
         if (err == ERROR_HANDLE_EOF) return 0;
-        return -okw::translate_win32(err);
+        if (err != 0) return -okw::translate_win32(err);
     }
     return static_cast<kal_intptr>(got);
 }
@@ -950,9 +1078,12 @@ kal_intptr kal_fs_write_at(kal_file f, const void* buf, kal_uintptr len, kal_u64
         const DWORD chunk = want > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(want);
         DWORD wrote = 0;
         if (!WriteFile(p.h, b + done, chunk, &wrote, &ov)) {
-            const DWORD err = GetLastError();
-            if (done != 0) return static_cast<kal_intptr>(done);
-            return -okw::translate_win32(err);
+            DWORD err = GetLastError();
+            if (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, at, at + chunk)) {
+                const first_handle own(h);
+                err = WriteFile(h, b + done, chunk, &wrote, &ov) ? 0 : GetLastError();
+            }
+            if (err != 0) return done != 0 ? static_cast<kal_intptr>(done) : -okw::translate_win32(err);
         }
         if (wrote == 0) break;
         done += wrote;
@@ -1101,7 +1232,7 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
         b.attributes = st.attributes; b.reparse_tag = st.reparse_tag;
     }
     const int kind = kind_of(b.attributes, b.reparse_tag);
-    if (kind == kal_node_link && !(flags & KAL_FS_NO_RESOLVE)) return 1;
+    if (kind == kal_node_link && (!(flags & KAL_FS_NO_RESOLVE) || b.reparse_tag == IO_REPARSE_TAG_MOUNT_POINT)) return 1;
     // The volume's serial number, where the record did not give it.
     bool one_component = true;
     for (kal_uintptr i = 0; i < len; ++i) if (name[i] == '/' || name[i] == '\\') one_component = false;
@@ -1142,7 +1273,7 @@ int info_by_name(void* root, const char* name, kal_uintptr len, kal_uintptr flag
 
 int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
                 kal_uintptr flags, kal_u32 wanted, kal_node_info* out) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !info_ok(out) || !okw::acceptable(name, len)) return kal_err_invalid;
     okw::etc::before(root);
     const okw_u32 rights = okw::rights::of(root);
@@ -1192,7 +1323,15 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
     // The node the name ends at, opened as the record described it (a link was
     // sent here before its volume was looked at): its volume is the record's.
     if (learn) learn_volume(volume_by_name, h);
-    const int e = fill(h, wanted, out);
+    int e = fill(h, wanted, out);
+    // What is described of a mounted volume is the directory it holds, however it is asked for.
+    if (e == kal_ok && (flags & KAL_FS_NO_RESOLVE) && !unreached && out->kind == kal_node_directory && tag_of(h) == IO_REPARSE_TAG_MOUNT_POINT) {
+        void* held = nullptr;
+        if (okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES, okw::file_open, okw::file_open_for_backup_intent, &held))) {
+            e = fill(held, wanted, out);
+            okw::NtClose(held);
+        }
+    }
     okw::NtClose(h);
     if (e == kal_ok && unreached && out->kind == kal_node_link) out->kind = kal_node_other;
     return e;
@@ -1228,7 +1367,7 @@ int kal_fs_set_modified(kal_file f, kal_u64 modified_ns) {
 // `utimensat' means everywhere else.
 int kal_fs_set_modified_at(kal_dir base, const char* name, kal_uintptr len,
                            kal_u64 modified_ns) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
     if (refused_write(root)) return kal_err_permission;
 
@@ -1266,7 +1405,7 @@ int kal_fs_set_modified_at(kal_dir base, const char* name, kal_uintptr len,
 // them, before the volume is asked whether it could perform the rest.
 int kal_fs_set_executable_at(kal_dir base, const char* name, kal_uintptr len,
                              int) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
     return kal_err_not_supported;
 }
@@ -1275,44 +1414,40 @@ int kal_fs_set_executable_at(kal_dir base, const char* name, kal_uintptr len,
 //
 // THIS SYSTEM EXCLUDES PER HANDLE, WHICH IS WHAT openkal STATES. The other
 // two kernels carry an older form held by the PROCESS and have to reach past it;
-// here there is nothing to reach past.
+// here there is nothing to reach past. What it does not have is that a later lock
+// takes the place of an earlier one; src/locks.h keeps that.
 //
 // AND THIS SYSTEM'S EXCLUSION IS MANDATORY RATHER THAN ADVISORY: a write that
 // crosses a locked range is refused by the system, where elsewhere it is refused
 // only to a program that asked. That is a difference a caller can observe, and
 // it is the environment's own; nothing here can or should simulate the weaker
-// one.
-static int lock_range(kal_file f, kal_u64 start, kal_u64 len,
-                      bool exclusive, bool wait, bool release) {
-    void* h = file_handle(f);
-    if (!h) return kal_err_invalid;
-
-    okw_i64 offset = static_cast<okw_i64>(start);
-    // openkal spells "to the end, however far that comes to be" as zero; this
-    // system has no such spelling and takes a count, so the largest one stands
-    // for it --- which is what every C library on this system does for the same
-    // reason.
-    okw_i64 length = len ? static_cast<okw_i64>(len)
-                         : static_cast<okw_i64>(0x7fffffffffffffffll);
-
-    okw::io_status_block iosb{};
-    const long r = release
-        ? okw::NtUnlockFile(h, &iosb, &offset, &length, 0)
-        : okw::NtLockFile(h, nullptr, nullptr, nullptr, &iosb, &offset, &length,
-                          0, static_cast<unsigned char>(wait ? 0 : 1),
-                          static_cast<unsigned char>(exclusive ? 1 : 0));
-    return okw::ok(r) ? kal_ok : okw::translate_nt(r);
+// one. A transfer at an offset is made through a second handle (above), which
+// the system refuses in a range that the first has locked; it is then made
+// through the first (`kal_fs_read_at').
+//
+// openkal spells "to the end, however far that comes to be" as zero; this system
+// takes a count, so the greatest offset a file has stands for it.
+static okw_u64 end_of(kal_u64 start, kal_u64 len) {
+    constexpr okw_u64 last = 0x7fffffffffffffffull;
+    return len == 0 || start > last || len > last - start ? last : start + len;
 }
 
 int kal_fs_lock(kal_file f, kal_u64 start, kal_u64 len, kal_uintptr mode) {
     const bool shared    = (mode & KAL_LOCK_SHARED)    != 0;
     const bool exclusive = (mode & KAL_LOCK_EXCLUSIVE) != 0;
-    if (shared == exclusive) return kal_err_invalid;
-    return lock_range(f, start, len, exclusive, (mode & KAL_LOCK_WAIT) != 0, false);
+    const bool wait      = (mode & KAL_LOCK_WAIT)      != 0;
+    const bool asks      = (mode & KAL_LOCK_ASK)       != 0;
+    void* h = file_handle(f);
+    const okw_u64 to = end_of(start, len);
+    if (!h || start >= to || shared == exclusive || (asks && wait)) return kal_err_invalid;
+    return asks ? okw::locks::ask(h, start, to, exclusive) : okw::locks::take(h, start, to, exclusive, wait);
 }
 
 int kal_fs_unlock(kal_file f, kal_u64 start, kal_u64 len) {
-    return lock_range(f, start, len, false, false, true);
+    void* h = file_handle(f);
+    const okw_u64 to = end_of(start, len);
+    if (!h || start >= to) return kal_err_invalid;
+    return okw::locks::give_back(h, start, to);
 }
 
 // How much the volume holds, in bytes.
@@ -1321,7 +1456,7 @@ int kal_fs_unlock(kal_file f, kal_u64 start, kal_u64 len) {
 // CALLER may use, which is the question openkal asks; a quota makes the two
 // differ and the larger of them is not an answer a program can act upon.
 int kal_fs_capacity(kal_dir d, kal_u64* total, kal_u64* available) {
-    void* h = dir_handle(d);
+    const okw::directory h(d.h);
     if (!h) return kal_err_invalid;
 
     okw::io_status_block s{};
@@ -1338,7 +1473,7 @@ int kal_fs_capacity(kal_dir d, kal_u64* total, kal_u64* available) {
 }
 
 int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
     if (refused_write(root)) return kal_err_permission;
     void* h = nullptr;
@@ -1376,7 +1511,7 @@ static bool made_writable(void* root, const char* name, kal_uintptr len) {
 }
 
 int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
     if (refused_write(root)) return kal_err_permission;
     void* h = nullptr;
@@ -1425,8 +1560,7 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
 
 static int rename_with(kal_dir from, const char* a, kal_uintptr alen,
                        kal_dir to, const char* b, kal_uintptr blen, bool replace) {
-    void* source_root = dir_handle(from);
-    void* target_root = dir_handle(to);
+    const okw::directory source_root(from.h), target_root(to.h);
     if (!source_root || !target_root) return kal_err_invalid;
     if (!okw::acceptable(a, alen) || !okw::acceptable(b, blen)) return kal_err_invalid;
     if (refused_write(source_root) || refused_write(target_root)) return kal_err_permission;
@@ -1503,8 +1637,7 @@ int kal_fs_rename(kal_dir from, const char* a, kal_uintptr alen,
 // which this interface states as an operation the pair cannot perform.
 int kal_fs_hard_link(kal_dir from, const char* a, kal_uintptr alen,
                      kal_dir to, const char* b, kal_uintptr blen) {
-    void* source_root = dir_handle(from);
-    void* target_root = dir_handle(to);
+    const okw::directory source_root(from.h), target_root(to.h);
     if (!source_root || !target_root) return kal_err_invalid;
     if (!okw::acceptable(a, alen) || !okw::acceptable(b, blen)) return kal_err_invalid;
     if ((kal_fs_props(to) & KAL_FS_PROP_HARD_LINKS) == 0) return kal_err_not_supported;
@@ -1557,7 +1690,7 @@ int kal_fs_rename_flags(kal_dir from, const char* a, kal_uintptr alen,
 }
 
 int kal_fs_list_begin(kal_dir d, kal_uintptr* iter) {
-    void* root = dir_handle(d);
+    const okw::directory root(d.h);
     if (!root || iter == nullptr) return kal_err_invalid;
     okw::etc::before(root);
     void* own = nullptr;
@@ -1578,7 +1711,7 @@ int kal_fs_list_begin(kal_dir d, kal_uintptr* iter) {
 
     auto* s = static_cast<listing*>(kal_alloc(sizeof(listing), alignof(listing)));
     if (!s) { okw::NtClose(own); return kal_err_no_memory; }
-    s->handle = own; s->dir = root; s->busy = 0; s->doomed = 0;
+    s->handle = own; s->dir = d.h; s->busy = 0; s->doomed = 0;
     s->used = 0; s->at = 0; s->first = true;
     s->cls = okw::file_id_full_directory_information_class;
     {
@@ -1603,10 +1736,9 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
               kal_uintptr* name_len, int* kind, kal_u32 wanted, kal_node_info* info) {
     // A closed directory is a released handle (clause 6.7), and closing it
     // released the iterator too, which fs.h states.
-    void* root = dir_handle(d);
-    if (!root || iter == nullptr || *iter == 0) return kal_err_invalid;
+    if (!okw::is_open_directory(d.h) || iter == nullptr || *iter == 0) return kal_err_invalid;
     auto* s = reinterpret_cast<listing*>(*iter);
-    if (!listing_take(s, root)) return kal_err_invalid;
+    if (!listing_take(s, d.h)) return kal_err_invalid;
 
     for (;;) {
         if (s->at >= s->used) {
@@ -1660,7 +1792,15 @@ int list_step(kal_dir d, kal_uintptr* iter, char* name_out, kal_uintptr name_cap
         const okw_uptr n = okw::narrow(wname, chars, s->reported, sizeof s->reported);
         put_name(s->reported, n, name_out, name_cap, name_len);
         // A reparse point's record has its tag where another's has the size of its extended attributes.
-        const int k = kind_of(e->file_attributes, full ? x->ea_size : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK));
+        int k = kind_of(e->file_attributes, full ? x->ea_size : static_cast<unsigned long>(IO_REPARSE_TAG_SYMLINK));
+        if (k == kal_node_link && full && x->ea_size == IO_REPARSE_TAG_MOUNT_POINT) {
+            void* itself = nullptr;
+            if (okw::ok(open_relative(s->handle, s->reported, n, FILE_READ_ATTRIBUTES, okw::file_open,
+                                      okw::file_open_reparse_point | okw::file_open_for_backup_intent, &itself))) {
+                if (mounted(itself)) k = kal_node_directory;
+                okw::NtClose(itself);
+            }
+        }
         if (kind) *kind = k;
         if (info) {
             // What the record carries, of the entry itself: a link is described
@@ -1709,7 +1849,7 @@ int kal_fs_list_next_info(kal_dir d, kal_uintptr* iter, char* name_out, kal_uint
 
 // A HANDLE WITH LESS (0.23, rights.h).
 int kal_fs_dir_attenuate(kal_dir d, const kal_dir_rights* rights, kal_dir* out) {
-    void* h = dir_handle(d);
+    const okw::directory h(d.h);
     if (!h || rights == nullptr || out == nullptr) return kal_err_invalid;
     // The fields before `record': two words of thirty-two bits and a flags word.
     if (rights->self_size < sizeof(kal_u32) * 2 + sizeof(kal_uintptr)) return kal_err_invalid;
@@ -1761,14 +1901,9 @@ static bool locking_available() {
         kal_dir probe{};
         char name[8]; kal_uintptr len = 0;
         if (kal_fs_preopen(0, &probe, name, sizeof name, &len) == kal_ok) {
-            void* h = dir_handle(probe);
+            const okw::directory h(probe.h);
             if (h) {
-                okw::io_status_block iosb{};
-                okw_i64 off = 0, len2 = 1;
-                const long r = okw::NtLockFile(h, nullptr, nullptr, nullptr, &iosb,
-                                               &off, &len2, 0, 1, 1);
-                if (okw::ok(r)) okw::NtUnlockFile(h, &iosb, &off, &len2, 0);
-                else if (r == okw::status_not_implemented) cached = 0;
+                if (!okw::locks::available(h)) cached = 0;
             }
         }
     }
@@ -1776,14 +1911,15 @@ static bool locking_available() {
 }
 
 kal_uintptr kal_fs_props(kal_dir d) {
-    void* h = dir_handle(d);
+    const okw::directory h(d.h);
     // LOCKING IS ASKED ABOUT RATHER THAN ASSUMED, AND THE REASON IS NOT
     // THE VOLUME.
     //
     // This system locks a byte range, and the three continuous-integration rows
     // that run on it measure that it does. A FOURTH row cross-builds and runs
     // the result under an emulator of this system --- which EXPORTS the call and
-    // answers `STATUS_NOT_IMPLEMENTED' when it is made.
+    // answered `STATUS_NOT_IMPLEMENTED' to it as this system takes it
+    // (locks.cpp makes it as that one does, since 0.24.8).
     //
     // So the property is not a property of the volume here, nor of the
     // format: it is a property of what is beneath the program at the moment it
@@ -1791,7 +1927,7 @@ kal_uintptr kal_fs_props(kal_dir d) {
     // INTERFACE rather than the environment --- and the whole purpose of a
     // capability word is that a caller may ask before it calls and be told the
     // truth about where it is.
-    const kal_uintptr lockable = locking_available() ? KAL_FS_PROP_LOCKS : 0;
+    const kal_uintptr lockable = locking_available() ? KAL_FS_PROP_LOCKS | KAL_FS_PROP_LOCK_ASK : 0;
     const kal_uintptr conservative =
         KAL_FS_PROP_MODIFIED_TIME | KAL_FS_PROP_ATOMIC_RENAME
         | lockable | KAL_FS_PROP_CAPACITY;
@@ -1872,7 +2008,7 @@ kal_uintptr kal_fs_props(kal_dir d) {
 // this system has no union of two directories, and shares the contents of a copy only
 // on one of its formats and file by file. KAL_FS_PROP_APART is not claimed.
 int kal_fs_dir_apart(kal_dir base, kal_dir kept, kal_dir* out) {
-    if (!dir_handle(base) || !dir_handle(kept) || out == nullptr) return kal_err_invalid;
+    if (!okw::is_open_directory(base.h) || !okw::is_open_directory(kept.h) || out == nullptr) return kal_err_invalid;
     return kal_err_not_supported;
 }
 
@@ -1951,22 +2087,11 @@ okw_uptr resolve_beside(const wchar_t* dir, okw_uptr dn, const wchar_t* t, okw_u
     return at;
 }
 
-struct reparse_mount_point {
-    DWORD tag; unsigned short length; unsigned short reserved;
-    unsigned short substitute_offset, substitute_length, print_offset, print_length;
-    wchar_t buffer[1];
-};
-struct reparse_symlink {
-    DWORD tag; unsigned short length; unsigned short reserved;
-    unsigned short substitute_offset, substitute_length, print_offset, print_length;
-    unsigned long flags;
-    wchar_t buffer[1];
-};
 }  // namespace
 
 int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
                        const char* target, kal_uintptr target_len, kal_uintptr flags) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len) || target == nullptr || target_len == 0)
         return kal_err_invalid;
     if ((flags & ~static_cast<kal_uintptr>(KAL_FS_LINK_DIRECTORY)) != 0) return kal_err_invalid;
@@ -1999,25 +2124,31 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
     const DWORD sym_flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
                           | (directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0u);
     if (unparsed_name(w->link, at, w->unparsed, okw::kMaxName + 8) == 0) return kal_err_invalid;
+    enum class node { none, link, other };
+    const auto node_at_the_name = [&] {
+        void* probe = nullptr;
+        if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
+                                   okw::file_open_reparse_point | okw::file_open_for_backup_intent, &probe)))
+            return node::none;
+        okw::file_basic_information basic{};
+        okw::io_status_block s{};
+        const bool link = okw::ok(okw::NtQueryInformationFile(probe, &s, &basic, sizeof basic,
+                                                              okw::file_basic_information_class))
+                          && (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        okw::NtClose(probe);
+        return link ? node::link : node::other;
+    };
+    // A name that exists is not made again (0.24.8). It has to be known before the call,
+    // since what decides after it is the node: a link that was there before was taken for
+    // the one asked for, which then led where the earlier one did.
+    if (node_at_the_name() != node::none) return kal_err_exists;
     const bool made = CreateSymbolicLinkW(w->unparsed, w->target, sym_flags) != 0;
     const DWORD why = made ? 0 : GetLastError();
     // THE NODE IS ASKED FOR, AND NOT ONLY THE RESULT. Measured on the
     // continuous-integration runners: the call reported failure and the link
     // was there, reading back what was asked for. What a caller acts upon is
     // the node, so the node is what decides.
-    {
-        void* probe = nullptr;
-        if (okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
-                                  okw::file_open_reparse_point | okw::file_open_for_backup_intent, &probe))) {
-            okw::file_basic_information basic{};
-            okw::io_status_block s{};
-            const bool link = okw::ok(okw::NtQueryInformationFile(probe, &s, &basic, sizeof basic,
-                                                                  okw::file_basic_information_class))
-                              && (basic.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-            okw::NtClose(probe);
-            if (link) { wrote(root, name, len); return kal_ok; }
-        }
-    }
+    if (node_at_the_name() == node::link) { wrote(root, name, len); return kal_ok; }
     if (made) return kal_err_io;
     if (why != ERROR_PRIVILEGE_NOT_HELD) return okw::translate_win32(why);
     if (!directory) return kal_err_permission;
@@ -2074,7 +2205,7 @@ int kal_fs_link_create(kal_dir base, const char* name, kal_uintptr len,
 // handle, in a drive's or a share's form (final_name).
 kal_intptr kal_fs_resolved_name(kal_dir base, const char* name, kal_uintptr len,
                                 char* out, kal_uintptr cap) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return -kal_err_invalid;
     const okw_u32 rights = okw::rights::of(root);
     if ((rights & okw::rights::unchanging) && okw::rights::known_absent(root, name, len)) {
@@ -2103,35 +2234,18 @@ kal_intptr kal_fs_resolved_name(kal_dir base, const char* name, kal_uintptr len,
 
 kal_intptr kal_fs_link_read(kal_dir base, const char* name, kal_uintptr len,
                             char* out, kal_uintptr cap) {
-    void* root = dir_handle(base);
+    const okw::directory root(base.h);
     if (!root || !okw::acceptable(name, len)) return -kal_err_invalid;
     void* h = nullptr;
     const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
                                  okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h);
     if (!okw::ok(r)) return -okw::translate_nt(r);
-    alignas(8) unsigned char buf[16384];
-    DWORD got = 0;
-    const BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, nullptr, 0, buf, sizeof buf, &got, nullptr);
-    const DWORD why = ok ? 0 : GetLastError();
+    link_words w;
+    const int e = words_of(h, w);
     okw::NtClose(h);
-    if (!ok) return why == 4390 /* ERROR_NOT_A_REPARSE_POINT */ ? -kal_err_invalid
-                                                                : -okw::translate_win32(why);
-    const DWORD tag = *reinterpret_cast<const DWORD*>(buf);
-    const wchar_t* text = nullptr; okw_uptr n = 0; bool strip = false;
-    if (tag == IO_REPARSE_TAG_SYMLINK) {
-        const auto* s = reinterpret_cast<const reparse_symlink*>(buf);
-        if (s->print_length) { text = s->buffer + s->print_offset / 2; n = s->print_length / 2; }
-        else { text = s->buffer + s->substitute_offset / 2; n = s->substitute_length / 2; strip = (s->flags & 1u) == 0; }
-    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
-        const auto* m = reinterpret_cast<const reparse_mount_point*>(buf);
-        if (m->print_length) { text = m->buffer + m->print_offset / 2; n = m->print_length / 2; }
-        else { text = m->buffer + m->substitute_offset / 2; n = m->substitute_length / 2; strip = true; }
-    } else {
-        return -kal_err_invalid;      // a reparse point that is not a link
-    }
-    if (strip && n >= 4 && text[0] == L'\\' && text[1] == L'?' && text[2] == L'?' && text[3] == L'\\') { text += 4; n -= 4; }
+    if (e != kal_ok) return -e;
     char narrow[3 * okw::kMaxName];
-    const okw_uptr m = okw::narrow(text, n, narrow, sizeof narrow);
+    const okw_uptr m = okw::narrow(w.text, w.n, narrow, sizeof narrow);
     if (out != nullptr && cap != 0) put_bytes(out, narrow, m < cap ? m : cap);
     return static_cast<kal_intptr>(m);
 }

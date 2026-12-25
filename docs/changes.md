@@ -2,6 +2,42 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.8 adds (openkal 0.27.5)
+
+A program of this system that uses a library written above openkal states so by defining
+`openkal_process_lent` (openkal 0.27.5, clause 10.2), and the process stays as it arranged it (`src/lent.h`,
+`KAL_PROCESS_PROP_LENT`). A program that states nothing is as before, and so is one that defines `openkal_process_own`:
+the program's own word stands over that of what it is composed with.
+
+- **Faults and the console** keep the treatment they have, and the memory priority is not changed.
+- **Directories.** The first is the one the program works in whenever a name beneath it is used. None is held, the
+  volumes included (`src/lent.h`): a directory the program has left can be removed, and a volume taken out. Each
+  operation upon one of them opens it.
+- **Named values** are those the program has when one is asked for.
+- **Not claimed:** requests to end, the console's foreground, samples and touches, the report of a fault.
+
+Corrected: a debugger writes its breakpoints into the code of an image. This system lets it into memory of the process's
+own and refuses it a view, which a region is made of (`src/exec.cpp`): a process that a debugger holds as it takes its
+first region has regions of its own memory, and a part of one is not made a file's (`KAL_EXEC_PROP_FILE` is not claimed).
+
+Corrected: a volume mounted at a directory is that directory, whichever way it is asked about. It has a junction's
+reparse point and was a link whose content, the volume's own name, leads nowhere from where it stands; a program that
+follows the parts of a name by itself found nothing beneath it, and SQLite opened no database there.
+
+Corrected: what a file holds locked is a set of bytes (`src/locks.h`). This system grants locks and exchanges none: the
+holder of a shared lock was refused the exclusive one by its own, two locks were not given back by one range over both,
+nor a part of one, so a program that locks as SQLite does could read a file and never write it. Whether a lock would be
+granted is answered (`KAL_LOCK_ASK`, `KAL_FS_PROP_LOCK_ASK`). A transfer at an offset within a range the same file has
+locked is made; it goes through a second handle, which the system took for another holder.
+
+Corrected: a link is not made at a name that is there already (`kal_err_exists`, `src/fs.cpp`). The node decides
+whether a link was made, since this system reports a failure for one that was; a link that had been there before was
+taken for the one asked for, and went on leading where it led.
+
+Corrected: a host or a network that is not reached is `kal_err_io`, as on Linux and macOS, and a family this machine does
+not have `kal_err_not_supported` (`src/endpoint.h`). The first was `kal_err_not_found`, which says that the host was
+reached and nothing listens there.
+
 ## What 0.24.7 corrects
 
 A unit's limit is set by whoever holds the unit. A job reports to one completion port, which the first program to

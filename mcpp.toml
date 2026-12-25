@@ -1,7 +1,7 @@
 [package]
 namespace   = "mcpplibs"
 name        = "openkal-windows"
-version     = "0.24.7"
+version     = "0.24.8"
 description = "An implementation of openkal for Windows, written on the Win32 interfaces and the object manager beneath them, using no C runtime symbol."
 license     = "Apache-2.0"
 
@@ -70,7 +70,7 @@ provides-interfaces = [
 [dependencies]
 # Every patch release of the specification's minor version 0.27, the converged
 # surface this package exports (clause 8).
-openkal = "^0.27.4"
+openkal = "^0.27.5"
 
 # The package contributes definitions and no modules. The interface it
 # implements is declared by the specification package, which this package

@@ -36,16 +36,18 @@ inline int translate_wsa(int e) {
     switch (e) {
         case 0:                                        return kal_ok;
         case WSAEINVAL: case WSAEFAULT: case WSAENOTSOCK:
-        case WSAEADDRNOTAVAIL: case WSAEAFNOSUPPORT:
+        case WSAEADDRNOTAVAIL:
         case WSAEISCONN: case WSAENOTCONN:             return kal_err_invalid;
+        case WSAEAFNOSUPPORT:                          return kal_err_not_supported;
         case WSAEWOULDBLOCK: case WSAEINPROGRESS:
         case WSAEALREADY: case WSAEINTR:               return kal_err_again;
         case WSAENOBUFS:                               return kal_err_no_memory;
         case WSAEACCES:                                return kal_err_permission;
         case WSAECONNRESET: case WSAECONNABORTED:
         case WSAESHUTDOWN: case WSAENETRESET:          return kal_err_closed;
-        case WSAECONNREFUSED: case WSAEHOSTUNREACH:
-        case WSAENETUNREACH: case WSAENETDOWN:         return kal_err_not_found;
+        // Nothing listens there, which the host said itself. A host or a network
+        // that is not reached said nothing: that is the medium's failure, below.
+        case WSAECONNREFUSED:                          return kal_err_not_found;
         case WSAEADDRINUSE:                            return kal_err_exists;
         case WSAEMFILE:                                return kal_err_no_space;
         // NOT `kal_err_not_supported'. `WSANOTINITIALISED' means this
