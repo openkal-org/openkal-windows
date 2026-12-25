@@ -193,7 +193,7 @@ UTest busy{"a file another program holds is told from one that may not be used",
     expect(eq(removed(s.d, "runs.dll"), kal_ok));
 }};
 
-UTest access{"who may use a file goes to the one that replaces it", [] {
+UTest access_goes_over{"who may use a file goes to the one that replaces it", [] {
     scratch s("okw-access");
     if (!(kal_fs_props(s.d) & KAL_FS_PROP_RENAME_KEEP_ACCESS)) { skip("the volume records nobody's rights"); return; }
     const auto make = call<BOOL (OKW_API*)(LPCWSTR, DWORD, void**, DWORD*)>(L"advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW");
