@@ -9,7 +9,7 @@
 // `openkal_process_own', which stands over it. Whatever is arranged for a process asks here first.
 #pragma once
 #include "handle.h"
-#include <openkal/process.h>
+#include "interface.h"
 
 namespace okw {
 
