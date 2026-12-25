@@ -484,6 +484,7 @@ OKW_IMPORT int    OKW_API WideCharToMultiByte(UINT, DWORD, LPCWSTR, int, LPSTR, 
 // specification targets, and the third is the one that matters on a processor
 // whose instruction path does not see the data path's writes.
 OKW_IMPORT LPVOID OKW_API VirtualAlloc(LPVOID, unsigned long long, DWORD, DWORD);
+OKW_IMPORT BOOL   OKW_API IsDebuggerPresent(void);
 
 // A part of a file in the address space, for openkal.map. The section object
 // is closed as soon as its view exists, which keeps it alive; a view is
@@ -695,7 +696,6 @@ OKW_IMPORT unsigned long long OKW_API VirtualQuery(LPCVOID, MEMORY_BASIC_INFORMA
 inline constexpr DWORD MEM_IMAGE_  = 0x1000000u;
 inline constexpr DWORD PAGE_NOACCESS = 0x01u;
 inline constexpr DWORD PAGE_EXECUTE_READWRITE = 0x40u;
-inline constexpr DWORD PAGE_EXECUTE_WRITECOPY = 0x80u;
 inline constexpr DWORD FILE_EXECUTE_ = 0x20u;
 // Memory read where it may not be there: a frame of a broken chain is refused
 // rather than read (the fault report, samples).

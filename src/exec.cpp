@@ -45,6 +45,13 @@
 //
 // WHERE THE SYSTEM HAS NO PLACEHOLDERS a region is an allocation of its own, as
 // it was before 0.19.0, and KAL_EXEC_PROP_FILE is not claimed.
+//
+// SO IT IS IN A PROCESS A DEBUGGER HOLDS as it takes its first region (0.24.8).
+// A debugger writes its breakpoints into the code. This system lets it into an
+// allocation, and into the code of its own libraries, whose pages it makes
+// writable for the length of the write; a view it refuses once the view is to be
+// read and executed, whatever access the view and its section were given
+// (WriteProcessMemory, error 998; measured on builds 20348 and 26100).
 
 namespace {
 
@@ -118,7 +125,7 @@ const calls& placeholders() {
         g_calls.unmap2 = reinterpret_cast<pfn_UnmapViewOfFile2_>(okw::system_function(kernelbase, "UnmapViewOfFile2"));
         g_calls.prefetch = reinterpret_cast<pfn_PrefetchVirtualMemory_>(
             okw::system_function(kernelbase, "PrefetchVirtualMemory"));
-        g_calls.usable = g_calls.alloc2 && g_calls.map3 && g_calls.unmap2 && works(g_calls);
+        g_calls.usable = !IsDebuggerPresent() && g_calls.alloc2 && g_calls.map3 && g_calls.unmap2 && works(g_calls);
         okw::atomic::store(&g_calls_known, 1);
     }
     ReleaseSRWLockExclusive(&g_calls_lock);
@@ -416,15 +423,9 @@ int kal_exec_map_part(void* base, kal_uintptr offset, kal_uintptr size, kal_file
     // The file's section, executable where asked: a file whose access does not
     // let it be executed is a property of the file. One written privately is a
     // section of copies on write (PAGE_WRITECOPY), which never changes the file.
-    //
-    // CODE IS MAPPED AS THIS SYSTEM MAPS ITS OWN LIBRARIES: as copies on write,
-    // and then to be read and executed. The program sees no difference; a
-    // debugger does. It writes its breakpoints into the code, and this system
-    // lets nobody write into a view that was mapped to be read, whatever its
-    // protection is made. A page a debugger wrote into is this process's own.
     const bool execute = (how & KAL_EXEC_MAP_EXECUTE) != 0;
     const bool written = (how & KAL_EXEC_MAP_WRITE) != 0;
-    const DWORD view_prot = execute ? PAGE_EXECUTE_WRITECOPY : written ? PAGE_WRITECOPY : PAGE_READONLY;
+    const DWORD view_prot = execute ? PAGE_EXECUTE_READ : written ? PAGE_WRITECOPY : PAGE_READONLY;
     void* xh = reopen(fh, FILE_READ_DATA | (execute ? FILE_EXECUTE_ : 0u));
     if (!xh) return execute ? kal_err_not_supported : kal_err_permission;
     HANDLE fsec = CreateFileMappingW(xh, nullptr, view_prot, 0, 0, nullptr);
@@ -467,13 +468,6 @@ int kal_exec_map_part(void* base, kal_uintptr offset, kal_uintptr size, kal_file
     const bool before = own(p0, offset - p0);
     bool part = c.map3(fsec, self, r->base + offset, at, size, MEM_REPLACE_PLACEHOLDER_,
                        view_prot, nullptr, 0) == r->base + offset;
-    DWORD mapped = 0;
-    if (part && execute && !VirtualProtect(r->base + offset, size, PAGE_EXECUTE_READ, &mapped)) {
-        const DWORD why_not = GetLastError();
-        c.unmap2(self, r->base + offset, MEM_PRESERVE_PLACEHOLDER_);
-        SetLastError(why_not);
-        part = false;
-    }
     const DWORD part_why = part ? 0 : GetLastError();
     // A file that could not be mapped leaves the part what it was.
     if (!part) own(offset, size);
