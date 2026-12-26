@@ -44,6 +44,8 @@ nobody, so there is no second handle to transfer through; the first is used, and
 Corrected: a lock outlived its file where the program had the same open file a second time, as one that came over a connection
 twice: the system gives a program's locks back with its last handle. They are given back when the file is closed.
 
+Corrected: a program limits 4,096 units at once (64 before).
+
 Known: with the GNU ABI a program needs a linker that takes a weak definition from another object (`src/own_process.cpp`, since 0.24.8).
 GNU ld 2.47 does (mingw-cross-gcc 16.2.0); 2.44 (16.1.0) does not, and reports `openkal_process_lent` as undefined.
 
