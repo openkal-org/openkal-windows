@@ -79,7 +79,8 @@ bool give_up() {
 child confined{"confined", [](std::vector<std::string>) {
     kal_conn c{};
     if (kal_conn_adopt(kal_stdin(), kMessages, &c) != kal_ok) return 41;
-    if (!give_up()) return 42;
+    const kal_file mine = holds("mine");    // while it may still make one
+    if (mine.h == 0 || !give_up()) return 42;
     if (send(c, "here", {}) != kal_ok) return 43;
     // Two in one message, then one more: each is this program's own to read.
     std::string said;
@@ -88,8 +89,7 @@ child confined{"confined", [](std::vector<std::string>) {
     if (got.size() != 2 || text_of(got[0]) != "first" || text_of(got[1]) != "second") return 45;
     if (receive(c, said, got) != kal_ok || got.size() != 1 || text_of(got[0]) != "third") return 46;
     // What it sends goes the other way.
-    const kal_file mine = holds("mine");
-    if (mine.h == 0 || send(c, "back", { kal_handle{ KAL_KIND_FILE, mine.h } }) != kal_ok) return 47;
+    if (send(c, "back", { kal_handle{ KAL_KIND_FILE, mine.h } }) != kal_ok) return 47;
     std::string rest;
     receive(c, rest, got);    // until the other end is gone
     return 0;
@@ -158,11 +158,12 @@ UTest a_program_that_gave_up_rights_is_given_handles{"a_program_that_gave_up_rig
     expect(kal_event_send(queue, s.conn, &m, 7) == kal_ok) << "one is sent by a queue";
     kal_completion done{ .size = sizeof(kal_completion) };
     expect(kal_event_wait(queue, &done, 1, kBound) == 1 && done.result >= 0) << "and has gone";
-    expect(receive(s.conn, said, got) == kal_ok && got.size() == 1 && text_of(got.at(0)) == "mine") << "and it sends one of its own";
+    expect(receive(s.conn, said, got) == kal_ok && got.size() == 1 && text_of(got[0]) == "mine") << "and it sends one of its own";
     // The sender's stay the sender's.
     expect(text_of(kal_handle{ KAL_KIND_FILE, first.h }) == "first");
     kal_close(kal_handle{ KAL_KIND_CONN, s.conn.h });
-    expect(ended(s) == 0) << "it read each of them";
+    const int status = ended(s);
+    expect(status == 0) << "it read each of them (" << status << ")";
     kal_close(kal_handle{ KAL_KIND_EVENT, queue.h });
 }};
 
