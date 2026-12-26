@@ -2,6 +2,14 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.11 corrects
+
+A program that is started by one without a console has the streams of its starter, where the start states none. Since
+0.24.7 such a program is given a console without a window, and the system hands the standard handles on by itself only to
+a program that shares its starter's console: what it wrote was shown nowhere. A service, a program of a desktop and one
+under wine have no console. A program started without a terminal (`KAL_SPAWN_NO_TERMINAL`) whose streams are not stated
+has those of its starter as well.
+
 ## What 0.24.10 changes
 
 This implementation is built over openkal 0.27.4 as well as over 0.27.5. A build holds one openkal, and a platform names
