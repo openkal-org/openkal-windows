@@ -35,8 +35,18 @@ UTest an_endpoint_that_is_taken_is_said_to_be{"an_endpoint_that_is_taken_is_said
     expect(second.e == kal_err_exists) << "a second listener at its port: " << second.e;
 
     kal::conn::close(first.l);
-    const auto refused = kal::conn::open(kal::conn::stream, kal::conn::at(at.ep));
-    expect(refused.e == kal_err_not_found) << "a connection to the port once nothing listens: " << refused.e;
+    // The system may give the port to another program the moment it is free, and one that listens answers: another
+    // port is asked then.
+    int refused = kal_ok;
+    for (int i = 0; i < 16 && refused == kal_ok; ++i) {
+        const auto one = kal::conn::listen(kal::conn::stream, kal::conn::at(v4(127, 0, 0, 1, 0)));
+        const auto gone = kal::conn::local(one.l);
+        kal::conn::close(one.l);
+        const auto answer = kal::conn::open(kal::conn::stream, kal::conn::at(gone.ep));
+        refused = answer.e;
+        if (refused == kal_ok) kal::conn::close(answer.c);
+    }
+    expect(refused == kal_err_not_found) << "a connection to a port nothing listens at any more: " << refused;
 
     // 203.0.113.0/24 is kept for documentation: no machine has an address of it.
     const auto elsewhere = kal::conn::listen(kal::conn::stream, kal::conn::at(v4(203, 0, 113, 7, 0)));
