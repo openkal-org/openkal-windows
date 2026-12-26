@@ -13,6 +13,8 @@ It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declare
   listener at a name and a command file (`kal_err_not_supported`), and a volume mounted at a directory (`kal_err_permission`).
 - **Who may use a file that replaces another** (`KAL_RENAME_KEEP_ACCESS`): its owner and its access list, on a volume that
   records them. An owner this user may not name is `kal_err_permission`.
+- **Whether a node may be written** (`kal_fs_set_writable_at`): the attribute `FILE_ATTRIBUTE_READONLY`. This system heeds it of
+  a file, and changes the names of a directory whatever is recorded of it.
 - **A directory's names** (`kal_event_watch`): `ReadDirectoryChangesW`, completed by the queue's port. `KAL_EVENT_PROP_WATCH_WRITES`
   is not stated: this system tells of a write once the file is closed or written out, and a file may stay open.
 - **A bound upon connecting** (`kal_timeout_conn_open`): `select` for an address, the wait for the pipe for messages. At a stream's name

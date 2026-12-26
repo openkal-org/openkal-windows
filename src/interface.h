@@ -25,6 +25,7 @@ extern const int openkal_process_own;
 #define KAL_FS_PROP_APART_NAMES        ((kal_uintptr)1u << 20)
 #define KAL_FS_PROP_RENAME_KEEP_ACCESS ((kal_uintptr)1u << 21)
 #define KAL_FS_PROP_NO_RESOLVE         ((kal_uintptr)1u << 22)
+#define KAL_FS_PROP_WRITABLE           ((kal_uintptr)1u << 23)
 #define KAL_RENAME_KEEP_ACCESS         ((kal_uintptr)1u << 1)
 #define KAL_DIR_NO_RESOLVE             ((kal_uintptr)1u << 3)
 #define KAL_APART_WRITTEN  1
@@ -38,6 +39,7 @@ int kal_fs_apart_begin(struct kal_dir kept, const char* at, kal_uintptr len, kal
 int kal_fs_apart_next (struct kal_dir kept, kal_uintptr* iter,
                        char* name_out, kal_uintptr name_cap,
                        kal_uintptr* name_len, int* what);
+int kal_fs_set_writable_at(struct kal_dir base, const char* name, kal_uintptr len, int writable);
 int kal_event_watch(struct kal_event q, struct kal_dir d, kal_u64 tag);
 int kal_process_limits(kal_uintptr* grants);
 int kal_timeout_conn_open(kal_uintptr shape, const struct kal_place* at, kal_u64 timeout_ns, struct kal_conn* out);

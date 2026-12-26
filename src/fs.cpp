@@ -1411,6 +1411,42 @@ int kal_fs_set_executable_at(kal_dir base, const char* name, kal_uintptr len,
     return kal_err_not_supported;
 }
 
+// WHETHER A NODE MAY BE WRITTEN is one of its attributes on every volume of this system. `h' is opened to have them read
+// and changed; `was' is whether it might be. The attributes of a node that has none are a word of their own.
+static long record_writable(void* h, bool writable, bool& was) {
+    okw::file_basic_information basic{};
+    okw::io_status_block s{};
+    const long r = okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class);
+    if (!okw::ok(r)) return r;
+    constexpr auto only_read = static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
+    was = (basic.attributes & only_read) == 0;
+    if (was == writable) return r;
+    okw::file_basic_information next{};    // a time of zero is left as it is
+    next.attributes = writable ? basic.attributes & ~only_read : basic.attributes | only_read;
+    if (next.attributes == 0) next.attributes = FILE_ATTRIBUTE_NORMAL;
+    return okw::NtSetInformationFile(h, &s, &next, sizeof next, okw::file_basic_information_class);
+}
+
+// The same of a NAME's node, version 0.27.6 of openkal. A directory is recorded as a file is, and its names are made and
+// removed whatever is recorded: this system does not heed it there. Resolves, as the enquiry does.
+int kal_fs_set_writable_at(kal_dir base, const char* name, kal_uintptr len, int writable) {
+    const okw::directory root(base.h);
+    if (!root || !okw::acceptable(name, len)) return kal_err_invalid;
+    if ((kal_fs_props(base) & KAL_FS_PROP_WRITABLE) == 0) return kal_err_not_supported;
+    if (refused_write(root)) return kal_err_permission;
+
+    void* h = nullptr;
+    const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
+                                 okw::file_open_for_backup_intent, &h);
+    if (!okw::ok(r)) return okw::refused(r, root);
+    bool was = false;
+    const long w = record_writable(h, writable != 0, was);
+    okw::NtClose(h);
+    if (!okw::ok(w)) return okw::translate_nt(w);
+    wrote(root, name, len);
+    return kal_ok;
+}
+
 // --- exclusion upon a range of a file ---------------------------------------
 //
 // THIS SYSTEM EXCLUDES PER HANDLE, WHICH IS WHAT openkal STATES. The other
@@ -1498,21 +1534,10 @@ static record made_writable(void* root, const char* name, kal_uintptr len) {
     if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
                                okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h)))
         return record::kept;
-    okw::file_basic_information basic{};
-    okw::io_status_block s{};
-    record was = record::kept;
-    if (okw::ok(okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class))) {
-        if ((basic.attributes & FILE_ATTRIBUTE_READONLY) == 0) {
-            was = record::none;
-        } else {
-            okw::file_basic_information without{};    // a time of zero is left as it is
-            without.attributes = basic.attributes & ~static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
-            if (without.attributes == 0) without.attributes = FILE_ATTRIBUTE_NORMAL;
-            if (okw::ok(okw::NtSetInformationFile(h, &s, &without, sizeof without, okw::file_basic_information_class))) was = record::taken_back;
-        }
-    }
+    bool was = false;
+    const long r = record_writable(h, true, was);
     okw::NtClose(h);
-    return was;
+    return !okw::ok(r) ? record::kept : was ? record::none : record::taken_back;
 }
 
 // WHETHER A FILE CANNOT BE REPLACED BECAUSE IT IS HELD (0.24.12). A rename that meets such a file answers
@@ -2057,6 +2082,7 @@ kal_uintptr kal_fs_props(kal_dir d) {
         p |= KAL_FS_PROP_CASE_SENSITIVE;
     // Who may use a file goes to the one that replaces it (0.24.12) where the volume records it.
     if (a.info.attributes & okw::fs_persistent_acls) p |= KAL_FS_PROP_RENAME_KEEP_ACCESS;
+    if ((a.info.attributes & okw::fs_read_only_volume) == 0) p |= KAL_FS_PROP_WRITABLE;
 
     // LINKS ARE REPORTED AND ARE NOT MADE, AND THE ASYMMETRY IS THIS
     // IMPLEMENTATION'S RATHER THAN THE SPECIFICATION'S.

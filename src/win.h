@@ -224,6 +224,7 @@ struct file_fs_attribute_information {
 
 enum : unsigned long {
     fs_persistent_acls = 0x00000008u,              // the volume records who may use a file
+    fs_read_only_volume = 0x00080000u,             // nothing on the volume is written
     fs_supports_reparse_points = 0x00000080u,
     fs_supports_posix_unlink_rename = 0x00000400u,
     fs_supports_hard_links = 0x00400000u,          // FILE_SUPPORTS_HARD_LINKS (0.25)
