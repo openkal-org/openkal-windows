@@ -35,6 +35,9 @@ What a message says is the receiver's already is believed by a program below med
 Corrected: a transfer at an offset of a file with no name was `kal_err_io`. The file has a name on this system and shares it with
 nobody, so there is no second handle to transfer through; the first is used, and its position put back.
 
+Known: with the GNU ABI a program needs a linker that takes a weak definition from another object (`src/own_process.cpp`, since 0.24.8).
+GNU ld 2.47 does (mingw-cross-gcc 16.2.0); 2.44 (16.1.0) does not, and reports `openkal_process_lent` as undefined.
+
 ## What 0.24.10 changes
 
 This implementation is built over openkal 0.27.4 as well as over 0.27.5. A build holds one openkal, and a platform names
