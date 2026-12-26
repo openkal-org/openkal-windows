@@ -39,7 +39,7 @@ int stream_pair(kal_conn* a, kal_conn* b) {
     if (const int e = okw_net_listen(&any, &l); e != kal_ok) return e;
     kal_endpoint at{};
     int e = okw_net_listener_local(l, &at);
-    if (e == kal_ok) e = okw_net_connect(&at, a);
+    if (e == kal_ok) e = okw_net_connect(&at, 0, a);
     if (e == kal_ok) {
         e = okw_net_accept(l, b);
         if (e != kal_ok) okw_net_close(*a);
@@ -78,13 +78,15 @@ int kal_conn_accept(kal_listener l, kal_conn* out) {
     return okw_net_accept(l, out);
 }
 
-int kal_conn_open(kal_uintptr shape, const kal_place* at, kal_conn* out) {
+int kal_conn_open(kal_uintptr shape, const kal_place* at, kal_conn* out) { return okw_conn_open(shape, at, 0, out); }
+
+int okw_conn_open(kal_uintptr shape, const kal_place* at, kal_u64 ns, kal_conn* out) {
     if (!known_shape(shape) || out == nullptr) return kal_err_invalid;
     if (!provided(shape)) return kal_err_not_supported;
     switch (place_kind(at)) {
-        case 0: return message_shape(shape) ? marked(okw_channel_connect_at(at->dir, at->name, at->len, out), out->h)
-                                            : okw_net_connect_at(at->dir, at->name, at->len, out);
-        case 1: return shape == 0 ? okw_net_connect(at->endpoint, out) : kal_err_not_supported;
+        case 0: return message_shape(shape) ? marked(okw_channel_connect_at(at->dir, at->name, at->len, ns, out), out->h)
+                                            : okw_net_connect_at(at->dir, at->name, at->len, ns, out);
+        case 1: return shape == 0 ? okw_net_connect(at->endpoint, ns, out) : kal_err_not_supported;
         default: return kal_err_invalid;
     }
 }

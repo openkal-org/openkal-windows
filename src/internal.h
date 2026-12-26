@@ -27,6 +27,13 @@ inline constexpr okw_uptr kMessageConn = okw_uptr{1} << 63;
 inline bool message_conn(okw_uptr h) { return (h & kMessageConn) != 0; }
 inline okw_uptr conn_word(okw_uptr h) { return h & ~kMessageConn; }
 
+// The most directories one start gives, and the most a program takes over (process.cpp, fs.cpp).
+inline constexpr kal_uintptr kMaxGrants = 64;
+
+// event.cpp: a source released cancels what is submitted upon it, in every queue. `h' is the system's handle of a
+// stream, a file, a connection or a listener; for a program and a directory `word' is the caller's.
+void event_forget(kal_uintptr kind, kal_uintptr word, void* h);
+
 // observe.cpp: the calling context keeps enough of its stack for an exhausted one to be reported.
 void keep_stack_for_a_report();
 
@@ -47,11 +54,12 @@ void okw_secret_close(kal_secret_store s);
 void okw_datagram_close(kal_datagram d);
 
 // net.cpp: the stream shape
-int okw_net_connect(const kal_endpoint* to, kal_conn* out);
+// The three that connect wait at most `ns' (0: as long as the system does), and answer kal_err_again after it.
+int okw_net_connect(const kal_endpoint* to, kal_u64 ns, kal_conn* out);
 int okw_net_listen(const kal_endpoint* local, kal_listener* out);
 int okw_net_accept(kal_listener l, kal_conn* out);
 int okw_net_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_listener* out);
-int okw_net_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_conn* out);
+int okw_net_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out);
 kal_stream okw_net_stream(kal_conn c);
 int okw_net_peer(kal_conn c, kal_endpoint* out);
 int okw_net_local(kal_conn c, kal_endpoint* out);
@@ -71,8 +79,9 @@ void okw_channel_listener_close(kal_listener l);
 // For the queue (event.cpp), whose transfers the system completes: a message as its pipe takes it; the instance
 // a listener waits on, and the same made where there is none; what an accept upon it answers where a connector
 // was there before, and the connection that instance has become.
-struct okw_outgoing { unsigned char* bytes; kal_u32 len; };
-int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out);
+// `into' is the program the copies of its handles were put into, or null where they are this one's.
+struct okw_outgoing { unsigned char* bytes; kal_u32 len; void* into; };
+int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out);
 void okw_channel_discard(okw_outgoing* out, bool sent);
 void* okw_channel_waiting(kal_listener l);
 void* okw_channel_ready(kal_listener l);
@@ -83,7 +92,10 @@ int okw_channel_limits(kal_uintptr* bytes, kal_uintptr* handles);
 int okw_channel_adopt(kal_stream s, kal_conn* out);
 int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_listener* out);
 int okw_channel_accept(kal_listener l, kal_conn* out);
-int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_conn* out);
+int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out);
+
+// conn.cpp: kal_conn_open within a bound
+int okw_conn_open(kal_uintptr shape, const kal_place* at, kal_u64 ns, kal_conn* out);
 
 // handle.cpp: kal_close of a handle no queue can hold an operation upon, as one just received is; a queue
 // performs a receive with its lock held (event.cpp)

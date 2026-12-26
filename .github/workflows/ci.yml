@@ -291,7 +291,7 @@ jobs:
           # the suite writes into because OPENKAL_CONFORMANCE_SECRET is set --- a
           # machine that exists for the run is the store's only user.
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send $extra
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,whole $extra
 
       # THE SAME IN A PROCESS THAT IS ANOTHER'S (openkal 0.27.5, clause 10.2): the statement
       # is one of the link, so it is another program. Optimised, since a compiler that had
@@ -301,7 +301,7 @@ jobs:
           extra=''
           [ -n '${{ matrix.target }}' ] && extra='--target ${{ matrix.target }}'
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,lent $extra --release
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,whole,lent $extra --release
 
       # run-conformance.sh above has already pointed the manifest at the
       # specification's working tree and restored it through a trap; this
@@ -553,7 +553,7 @@ jobs:
           WINEDEBUG: '-all'
         run: |
           OPENKAL_CONFORMANCE_SECRET=1 bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,whole \
             --target x86_64-windows-gnu
 
       - name: The exported surface is complete and contains nothing else
@@ -710,7 +710,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/collect.sh"
           OUT="$PWD/out" OPENKAL_CONFORMANCE_RUNNER="$RUNNER_TEMP/collect.sh" \
             bash .spec/tools/run-conformance.sh openkal-windows . \
-            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send \
+            full,exec,random,terminal,conn,datagram,timeout,map,region,prof,debug,secret,foreground,event,unit,apart,send,whole \
             $target
           sed "s|^openkal = .*$|openkal = { path = \".spec\" }|" mcpp.toml > mcpp.toml.next && mv mcpp.toml.next mcpp.toml
           mcpp test $target --no-run

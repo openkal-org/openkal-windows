@@ -197,6 +197,32 @@ UTest left{"a_unit_first_limited_by_a_program_that_has_ended_is_limited_by_its_h
     });
 }};
 
+UTest many{"more_units_than_64_are_limited_at_once", [] {
+    if ((kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_JOB_LIMIT_HARD) == 0) { skip("this environment holds no limit on a job"); return; }
+    kal_dir volume{};
+    if (!locate_self(&volume)) { skip("this program's own name could not be expressed against a volume"); return; }
+    std::vector<kal_job> held;
+    std::vector<kal_process> programs;
+    int limited = 0, ended = 0;
+    for (int i = 0; i < 80; ++i) {
+        kal_job unit{};
+        kal_process p{};
+        expect(fatal(start(volume, "idles", &unit, kal_stream{0}, &p))) << "unit " << i;
+        held.push_back(unit);
+        programs.push_back(p);
+        limited += kal_process_job_limit(unit, KAL_JOB_LIMIT_MEMORY, kWide) == kal_ok;
+    }
+    expect(limited == 80) << limited;
+    for (const kal_job u : held) kal_process_job_terminate(u);
+    for (const kal_process p : programs) {
+        int status = 0, terminated = 0;
+        ended += kal_process_wait(p, &status, &terminated) == kal_ok && terminated != 0;
+        kal_close(kal_handle{ KAL_KIND_PROCESS, p.h });
+    }
+    for (const kal_job u : held) kal_close(kal_handle{ KAL_KIND_JOB, u.h });
+    expect(ended == 80) << ended;
+}};
+
 UTest twice{"a_second_handle_of_a_unit_limits_it_as_the_first_does", [] {
     ends_for_its_limit([](kal_dir, kal_job unit) {
         expect(kal_process_job_limit(unit, KAL_JOB_LIMIT_MEMORY, kWide) == kal_ok) << "one handle limits it";

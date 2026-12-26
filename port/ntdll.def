@@ -9,12 +9,16 @@ NtClose
 NtCreateFile
 NtFlushBuffersFile
 NtLockFile
+NtOpenProcessToken
 NtQueryDirectoryFile
 NtQueryInformationFile
 NtQueryInformationProcess
+NtQueryInformationToken
+NtQuerySecurityObject
 NtQueryVolumeInformationFile
 NtReadFile
 NtSetInformationFile
+NtSetSecurityObject
 NtUnlockFile
 NtWriteFile
 RtlNtStatusToDosError

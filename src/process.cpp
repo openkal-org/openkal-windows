@@ -3,6 +3,7 @@
 #include "handle.h"
 #include "rights.h"
 #include "lent.h"
+#include "names.h"
 #include <openkal/env.h>
 #include <openkal/process.h>
 #include <openkal/memory.h>
@@ -180,7 +181,7 @@ okw_uptr given_name(kal_dir at_start, HANDLE dir, wchar_t* out) {
 SRWLOCK_ g_starting{};
 
 // The granted directories and the records of recorded ones (0.23).
-constexpr kal_uintptr kMaxGrants = 64;
+using okw::kMaxGrants;
 
 struct inheritance {
     HANDLE handle[3]{};
@@ -434,8 +435,14 @@ struct limited {
 // The number a job ended for its limit gives its programs: one with the
 // customer bit set, which no status of this system's own has.
 constexpr UINT kLimitCode = 0xE0DA1001u;
-constexpr int kLimited = 64;
+constexpr int kLimited = 4096;    // a row that was never used is memory nobody touched
 limited g_limited[kLimited];
+int g_limited_top = 0;            // one more than the highest row that was ever used: none beyond it is looked at
+// Those that were ever used, with the lock held.
+struct limited_rows {
+    limited* begin() const { return g_limited; }
+    limited* end() const   { return g_limited + g_limited_top; }
+};
 SRWLOCK_ g_limited_lock{};
 HANDLE g_port = nullptr;
 int g_watching = 0;
@@ -480,7 +487,7 @@ DWORD look_at_limits() {
     kal_u64 wait_ns = 0;
     bool timed = false, looked_at = false;
     AcquireSRWLockExclusive(&g_limited_lock);
-    for (auto& r : g_limited) {
+    for (auto& r : limited_rows{}) {
         if (!r.job || r.ended) continue;
         if (r.looked_at && refused_since(r)) { end_for_limit(r); continue; }
         looked_at = looked_at || r.looked_at;
@@ -504,7 +511,7 @@ DWORD OKW_API watch(LPVOID) {
         if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, wait)) continue;
         if (message != JOB_OBJECT_MSG_JOB_MEMORY_LIMIT_ && message != JOB_OBJECT_MSG_END_OF_JOB_TIME_) continue;
         AcquireSRWLockExclusive(&g_limited_lock);
-        for (auto& r : g_limited)
+        for (auto& r : limited_rows{})
             if (r.job && reinterpret_cast<unsigned long long>(r.job) == key) end_for_limit(r);
         ReleaseSRWLockExclusive(&g_limited_lock);
     }
@@ -616,7 +623,7 @@ void give_foreground(HANDLE unit) {
 bool ended_by_limit(HANDLE process) {
     bool limit = false;
     AcquireSRWLockExclusive(&g_limited_lock);
-    for (auto& r : g_limited) {
+    for (auto& r : limited_rows{}) {
         BOOL in = FALSE;
         if (!r.job || !IsProcessInJob(process, r.job, &in) || !in) continue;
         if (!r.ended && refused_since(r)) end_for_limit(r);
@@ -1144,6 +1151,24 @@ int kal_process_spawn(const kal_spawn* how,
     }
     image[at] = 0;
 
+    // A PROGRAM IS STARTED BY ITS WHOLE NAME. Where the base's names lead nowhere else (0.24.12), its parts
+    // and the program itself are held until it is started, so that the name reaches what was looked at. A command file is
+    // not: the interpreter this system starts for one opens it by its name later.
+    const okw::held_parts parts(dir, path, path_len, okw::held_parts::last::itself);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), dir);
+    if (void* program = parts.itself(); program != nullptr) {
+        kal_node_info node{};
+        node.self_size = sizeof node;
+        const int e = okw::kind_of_open_node(program, &node);
+        if (e != kal_ok) return e;
+        if (node.kind == kal_node_link || node.kind == kal_node_other) return kal_err_permission;
+        const auto ends = [&](const wchar_t* with) {
+            for (okw_uptr i = 0; i < 4; ++i) if (at < 4 || lower(image[at - 4 + i]) != with[i]) return false;
+            return true;
+        };
+        if (ends(L".bat") || ends(L".cmd")) return kal_err_not_supported;
+    }
+
     // The same naming the image's directory has, upon the other directory.
     wchar_t* cwd = work->cwd;
     if (given_name(how->work, run, cwd) == 0) return okw::translate_win32(GetLastError());
@@ -1542,7 +1567,7 @@ void okw_job_close(kal_job j) {
     HANDLE h = unit_of(j);
     if (!h) return;
     AcquireSRWLockExclusive(&g_limited_lock);
-    for (auto& r : g_limited) if (r.job == h) r = limited{};
+    for (auto& r : limited_rows{}) if (r.job == h) r = limited{};
     ReleaseSRWLockExclusive(&g_limited_lock);
     okw::retire(okw::unit_word(j.h)); CloseHandle(h);
 }
@@ -1663,9 +1688,10 @@ int kal_process_job_limit(kal_job j, kal_uintptr kind, kal_u64 value) {
 
     AcquireSRWLockExclusive(&g_limited_lock);
     limited* row = nullptr;
-    for (auto& r : g_limited) if (r.job == h) row = &r;
+    for (auto& r : limited_rows{}) if (r.job == h) row = &r;
     const bool fresh = row == nullptr;
-    if (!row) for (auto& r : g_limited) if (!r.job) { row = &r; break; }
+    if (!row) for (auto& r : limited_rows{}) if (!r.job) { row = &r; break; }
+    if (!row && value != 0 && g_limited_top < kLimited) row = &g_limited[g_limited_top++];
     if (!row && value != 0) { ReleaseSRWLockExclusive(&g_limited_lock); return kal_err_no_memory; }
     if (fresh && value != 0) {
         if (!g_port) g_port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
@@ -1794,6 +1820,13 @@ namespace {
 bool ended_by_the_system(DWORD code) {
     return (code & 0xFFFF0000u) == 0xC0000000u || code == 0x80000002u /* misalignment */
         || code == 0x80000003u /* a breakpoint */ || code == 0xFFFFFFFFu || code == STATUS_CONTROL_C_EXIT_;
+}
+
+// As many as a start duplicates into the program it starts, and that one takes over (fs.cpp).
+int kal_process_limits(kal_uintptr* grants) {
+    if (grants == nullptr) return kal_err_invalid;
+    *grants = kMaxGrants;
+    return kal_ok;
 }
 }  // namespace
 

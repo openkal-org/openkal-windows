@@ -7,9 +7,7 @@
 #include <openkal/event.h>
 
 namespace okw {
-// openkal.event (0.24.1): a source released cancels what is submitted upon it, in every queue.
-void event_forget(void* h, kal_uintptr process_word);
-void event_close(kal_event q);
+void event_close(kal_event q);   // event.cpp
 }
 
 extern "C" {
@@ -18,14 +16,14 @@ void kal_close(kal_handle h) {
     // Before the handle goes: an operation a queue holds upon it is cancelled, and its completion
     // is handed back with kal_err_closed (clause 7.24).
     switch (h.kind) {
-        case KAL_KIND_STREAM_OWNED: okw::event_forget(reinterpret_cast<void*>(h.h), 0); break;
-        case KAL_KIND_FILE:         okw::event_forget(okw::unpack(h.h), 0); break;
+        case KAL_KIND_STREAM_OWNED: okw::event_forget(h.kind, h.h, reinterpret_cast<void*>(h.h)); break;
+        case KAL_KIND_FILE:         okw::event_forget(h.kind, h.h, okw::unpack(h.h)); break;
         case KAL_KIND_CONN: case KAL_KIND_LISTENER:
-            okw::event_forget(!okw::message_conn(h.h)     ? reinterpret_cast<void*>(okw::unpack_socket(h.h))
-                              : h.kind == KAL_KIND_CONN ? okw::unpack(okw::conn_word(h.h))
-                                                        : okw_channel_waiting(kal_listener{ okw::conn_word(h.h) }), 0);
+            okw::event_forget(h.kind, h.h, !okw::message_conn(h.h)     ? reinterpret_cast<void*>(okw::unpack_socket(h.h))
+                                           : h.kind == KAL_KIND_CONN ? okw::unpack(okw::conn_word(h.h))
+                                                                     : okw_channel_waiting(kal_listener{ okw::conn_word(h.h) }));
             break;
-        case KAL_KIND_PROCESS: okw::event_forget(nullptr, h.h); break;
+        case KAL_KIND_PROCESS: case KAL_KIND_DIR: okw::event_forget(h.kind, h.h, nullptr); break;
         default: break;
     }
     okw_release(h);

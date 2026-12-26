@@ -5,10 +5,10 @@ functions are declared in `src/win32.h` and bound by `port/*.def`, so a C librar
 
 ```toml
 [dependencies]
-openkal = "^0.27.5"
+openkal = "^0.27.6"
 
 [target.'cfg(windows)'.dependencies]
-openkal-windows = "^0.24.11"
+openkal-windows = "^0.24.12"
 ```
 
 Every interface of openkal but `openkal.space` is provided, on `x86_64` and `aarch64`, with the GNU and the MSVC ABI.
@@ -21,8 +21,12 @@ By default it borrows the program's runtime; with the feature `standalone` it is
 | a unit that keeps its programs, listed, paused, limited and ended | a job object |
 | a flush that outlasts the loss of power | on NTFS, ReFS and the FAT family |
 | many operations in one wait | a completion port |
+| a name that leads nowhere through a link | from Windows 10 1607; a stream's listener is not made at one |
+| who may use a file goes to the one that replaces it | its owner and access list, on a volume that records them |
+| a directory's names watched | yes; a file written in place is not told |
+| a file that is held told from one that may not be used | `kal_err_again`, `kal_err_permission` |
 | confinement, names or a network of a program's own | not offered |
-| a directory whose changes are kept apart | not offered |
+| a directory whose changes are kept apart, and which names were changed | not offered |
 
 What is not offered is not claimed, and a start that asks for it is refused.
 
@@ -32,7 +36,7 @@ What is not offered is not claimed, and a start that asks for it is refused.
 mcpp build --target x86_64-windows-gnu
 mcpp test                                    # on Windows
 git clone https://github.com/openkal-org/openkal .spec
-bash .spec/tools/run-conformance.sh openkal-windows . full,region,exec,map,conn,event,unit,apart
+bash .spec/tools/run-conformance.sh openkal-windows . full,region,exec,map,conn,event,unit,apart,whole
 ```
 
 [Design notes](docs/design.md) say why it is built as it is, [changes](docs/changes.md) what each version changed.

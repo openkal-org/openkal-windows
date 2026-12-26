@@ -184,6 +184,7 @@ void forget(void* h) {
         lock* const l = *at;
         if (l->h != h) { at = &l->next; continue; }
         *at = l->next;
+        system_give(h, l->from, l->to);
         kal_free(l, sizeof(lock), alignof(lock));
     }
 }

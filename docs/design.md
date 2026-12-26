@@ -76,7 +76,7 @@ loses none of eighty thousand increments.
 ## Where this system differs, and what each difference demonstrates
 
 **Names are compared without regard to case.** `kal_fs_props` therefore does not
-report `prop_case_sensitive`. A program that creates two names differing only in
+report `prop_case_sensitive`, but for a directory that is marked so. A program that creates two names differing only in
 case succeeds on the Linux implementation and not on this one, and no operation
 could have told it which system it was on. This is what clause 6.2's properties
 are for.
