@@ -20,7 +20,8 @@ int ask(void* h, okw_u64 from, okw_u64 to, bool exclusive);
 
 // Whether the file holds a lock within the range.
 bool held(void* h, okw_u64 from, okw_u64 to);
-// The handle is being closed, and the system releases what it held.
+// The handle is being closed: what it held is given back here. The system does so by itself only with the last handle this
+// program has of the same open file, and there is another where the file came over a connection a second time.
 void forget(void* h);
 
 // Whether the environment beneath has locks at all, asked of a directory, which has none to give.
