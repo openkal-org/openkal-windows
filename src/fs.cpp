@@ -1411,20 +1411,30 @@ int kal_fs_set_executable_at(kal_dir base, const char* name, kal_uintptr len,
     return kal_err_not_supported;
 }
 
-// WHETHER A NODE MAY BE WRITTEN is one of its attributes on every volume of this system. `h' is opened to have them read
-// and changed; `was' is whether it might be. The attributes of a node that has none are a word of their own.
+// WHETHER A NODE MAY BE WRITTEN is one of its attributes on every volume of this system. `was' is whether it might be. An
+// emulator of this system records it of files alone and says nothing of it, so what came of it is looked at.
 static long record_writable(void* h, bool writable, bool& was) {
+    constexpr auto only_read = static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
     okw::file_basic_information basic{};
     okw::io_status_block s{};
-    const long r = okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class);
+    const auto ask = [&] { return okw::NtQueryInformationFile(h, &s, &basic, sizeof basic, okw::file_basic_information_class); };
+    long r = ask();
     if (!okw::ok(r)) return r;
-    constexpr auto only_read = static_cast<unsigned long>(FILE_ATTRIBUTE_READONLY);
     was = (basic.attributes & only_read) == 0;
     if (was == writable) return r;
     okw::file_basic_information next{};    // a time of zero is left as it is
     next.attributes = writable ? basic.attributes & ~only_read : basic.attributes | only_read;
-    if (next.attributes == 0) next.attributes = FILE_ATTRIBUTE_NORMAL;
-    return okw::NtSetInformationFile(h, &s, &next, sizeof next, okw::file_basic_information_class);
+    if (next.attributes == 0) next.attributes = FILE_ATTRIBUTE_NORMAL;    // the word for none
+    r = okw::NtSetInformationFile(h, &s, &next, sizeof next, okw::file_basic_information_class);
+    if (okw::ok(r)) r = ask();
+    return okw::ok(r) && ((basic.attributes & only_read) == 0) != writable ? okw::status_not_supported : r;
+}
+
+// A node opened to have its attributes changed. The emulator opens the file itself to be written for that right, which is
+// what the attribute refuses, and changes them through a handle without it; this system then refuses the change.
+static long open_to_record(void* root, const char* name, kal_uintptr len, unsigned long options, void** h) {
+    const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open, options, h);
+    return r != okw::status_access_denied ? r : open_relative(root, name, len, FILE_READ_ATTRIBUTES | SYNCHRONIZE, okw::file_open, options, h);
 }
 
 // The same of a NAME's node, version 0.27.6 of openkal. A directory is recorded as a file is, and its names are made and
@@ -1436,8 +1446,7 @@ int kal_fs_set_writable_at(kal_dir base, const char* name, kal_uintptr len, int 
     if (refused_write(root)) return kal_err_permission;
 
     void* h = nullptr;
-    const long r = open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
-                                 okw::file_open_for_backup_intent, &h);
+    const long r = open_to_record(root, name, len, okw::file_open_for_backup_intent, &h);
     if (!okw::ok(r)) return okw::refused(r, root);
     bool was = false;
     const long w = record_writable(h, writable != 0, was);
@@ -1531,9 +1540,7 @@ int kal_fs_mkdir(kal_dir base, const char* name, kal_uintptr len) {
 enum class record { taken_back, none, kept };   // the record is gone now; there was none; it could not be taken back
 static record made_writable(void* root, const char* name, kal_uintptr len) {
     void* h = nullptr;
-    if (!okw::ok(open_relative(root, name, len, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, okw::file_open,
-                               okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h)))
-        return record::kept;
+    if (!okw::ok(open_to_record(root, name, len, okw::file_open_reparse_point | okw::file_open_for_backup_intent, &h))) return record::kept;
     bool was = false;
     const long r = record_writable(h, true, was);
     okw::NtClose(h);

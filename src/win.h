@@ -372,6 +372,7 @@ inline constexpr long status_alerted         = 0x101;    // a success: the wait 
 inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000279ul);   // no open reaches the node
 inline constexpr long status_reparse_point_encountered = static_cast<long>(0xC000050Bul);  // names.h
 inline constexpr long status_access_denied     = static_cast<long>(0xC0000022ul);
+inline constexpr long status_not_supported     = static_cast<long>(0xC00000BBul);
 inline constexpr long status_sharing_violation = static_cast<long>(0xC0000043ul);
 inline constexpr long status_delete_pending    = static_cast<long>(0xC0000056ul);
 inline constexpr long status_cannot_delete     = static_cast<long>(0xC0000121ul);
