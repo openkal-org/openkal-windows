@@ -24,6 +24,13 @@
 //
 //     <count: u32> <sender: u32> { <kind: u32> <value: u64> } x count <the caller's bytes>
 //
+// A PROGRAM THAT GAVE UP ITS RIGHTS IS GIVEN THE HANDLES INSTEAD (0.24.11). One that runs at low integrity
+// opens no program above it, so it can take nothing out of one. Whoever sends to it puts the copies into it:
+// the count is marked with `kPlaced', and the second word names the receiver. The sender knows the receiver
+// by what it received from it, so such a program speaks before it is given a handle. Values that somebody else
+// says are the receiver's own are believed by a program below medium integrity alone, which is what whoever
+// it speaks to is above; any other is told `kal_err_io'.
+//
 // A directory's kind carries above it the rights the handle was attenuated to (openkal 0.27.4),
 // and the receiver's handle has those: an earlier receiver finds a kind it does not know.
 //
@@ -51,6 +58,7 @@ constexpr kal_uintptr kMaxHandles = 64;
 constexpr DWORD kEntry = 4 + 8;                       // kind, value
 constexpr kal_u32 kKindMask = 0xffu, kRightsAt = 16;  // in the entry's word for the kind
 constexpr DWORD kHead = 8;                            // count, sender
+constexpr kal_u32 kCountMask = 0xffffu, kPlaced = 0x10000u;   // in the first word
 constexpr DWORD kBuffer = kHead + kEntry * kMaxHandles + kMaxBytes;
 
 void put_u32(unsigned char* p, kal_u32 v) { for (int i = 0; i < 4; ++i) p[i] = static_cast<unsigned char>(v >> (8 * i)); }
@@ -134,9 +142,49 @@ kal_uintptr word_of(kal_uintptr kind, HANDLE h) {
     return kind == KAL_KIND_CONN && w != 0 ? w | okw::kMessageConn : w;
 }
 
+// The integrity level of a program, as its token has it; above every level where it is not told.
+constexpr kal_u32 kMediumIntegrity = 0x2000u, kNotTold = 0xffffffffu;
+kal_u32 integrity(HANDLE process) {
+    HANDLE token = nullptr;
+    if (NtOpenProcessToken(process, TOKEN_QUERY_, &token) < 0) return kNotTold;
+    // A SID and its attributes, and behind them the SID: revision, count, six bytes of authority, and the level.
+    struct { unsigned char* sid; DWORD attributes; alignas(8) unsigned char room[68]; } label{};
+    ULONG written = 0;
+    const long asked = NtQueryInformationToken(token, kTokenIntegrityLevel, &label, sizeof label, &written);
+    CloseHandle(token);
+    return asked < 0 || label.sid == nullptr || label.sid[1] == 0 ? kNotTold : get_u32(label.sid + 8 + 4 * (label.sid[1] - 1));
+}
+
+// WHO SPOKE LAST at the other end of a connection: a program's identifier, kept at the place of the connection's
+// handle with the generation of its word, so that a later handle of the same value has none.
+volatile long long* speakers() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+constexpr kal_u64 kGenerationBits = 0xffffffff00000000ull;
+void spoke(kal_conn c, kal_u32 process) {
+    HANDLE pipe = okw::unpack(c.h);
+    if (okw::within_bound(pipe)) okw::atomic::store(&speakers()[okw::slot_of(pipe)], static_cast<long long>((c.h & kGenerationBits) | process));
+}
+
+// The program at the other end where the handles have to be put into it, or null. The caller closes it.
+HANDLE placed_into(kal_conn c, kal_u32* id) {
+    HANDLE pipe = okw::unpack(c.h);
+    if (pipe == nullptr || !okw::within_bound(pipe)) return nullptr;
+    const auto last = static_cast<kal_u64>(okw::atomic::load(&speakers()[okw::slot_of(pipe)]));
+    *id = static_cast<kal_u32>(last);
+    if (*id == 0 || (last & kGenerationBits) != (c.h & kGenerationBits)) return nullptr;
+    HANDLE receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
+    if (receiver == nullptr) return nullptr;
+    const kal_u32 level = integrity(receiver);
+    if (level < kMediumIntegrity && level < integrity(GetCurrentProcess())) return receiver;
+    CloseHandle(receiver);
+    return nullptr;
+}
+
 // The caller's bytes and the handles in a message of `total' bytes, as its header has them; false where it is not one.
 bool sized(const unsigned char* head, DWORD total, kal_uintptr* len, kal_uintptr* count) {
-    const kal_uintptr n = get_u32(head);
+    const kal_uintptr n = get_u32(head) & ~kPlaced;
     if (n > kMaxHandles || total < kHead + n * kEntry) return false;
     *len = total - kHead - n * kEntry;
     *count = n;
@@ -204,7 +252,7 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
 
 // THE MESSAGE AS THE PIPE TAKES IT, with a copy of each handle for its receiver to take. Until it is sent the
 // copies are this program's; `okw_channel_discard' releases it, and the copies with it where it was not.
-int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out) {
+int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out) {
     if ((len > 0 && bytes == nullptr) || (count > 0 && handles == nullptr)) return kal_err_invalid;
     if (len > kMaxBytes || count > kMaxHandles) return kal_err_invalid;
     HANDLE sources[kMaxHandles];
@@ -233,18 +281,21 @@ int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* ha
     out->len = head + static_cast<kal_u32>(len);
     out->bytes = static_cast<unsigned char*>(kal_alloc(out->len, 8));
     if (out->bytes == nullptr) return kal_err_no_memory;
-    put_u32(out->bytes, 0);   // how many copies there are
-    put_u32(out->bytes + 4, GetCurrentProcessId());
+    kal_u32 receiver = 0;
+    out->into = count > 0 ? placed_into(c, &receiver) : nullptr;
+    const kal_u32 placed = out->into ? kPlaced : 0;
+    put_u32(out->bytes, placed);   // and how many copies there are
+    put_u32(out->bytes + 4, out->into ? receiver : GetCurrentProcessId());
     for (kal_uintptr i = 0; i < count; ++i) {
         HANDLE copy = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), sources[i], GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        if (!DuplicateHandle(GetCurrentProcess(), sources[i], out->into ? out->into : GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
             const DWORD e = GetLastError();
             okw_channel_discard(out, false);
             return okw::translate_win32(e);
         }
         put_u32(out->bytes + kHead + i * kEntry, words[i]);
         put_u64(out->bytes + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copy));
-        put_u32(out->bytes, static_cast<kal_u32>(i + 1));
+        put_u32(out->bytes, static_cast<kal_u32>(i + 1) | placed);
     }
     const auto* from = static_cast<const unsigned char*>(bytes);
     for (kal_uintptr i = 0; i < len; ++i) out->bytes[head + i] = from[i];
@@ -253,8 +304,12 @@ int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* ha
 
 void okw_channel_discard(okw_outgoing* out, bool sent) {
     if (out->bytes == nullptr) return;
-    for (kal_u32 i = 0; !sent && i < get_u32(out->bytes); ++i)
-        CloseHandle(reinterpret_cast<HANDLE>(get_u64(out->bytes + kHead + i * kEntry + 4)));
+    for (kal_u32 i = 0; !sent && i < (get_u32(out->bytes) & kCountMask); ++i) {
+        HANDLE copy = reinterpret_cast<HANDLE>(get_u64(out->bytes + kHead + i * kEntry + 4));
+        if (out->into) DuplicateHandle(out->into, copy, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+        else CloseHandle(copy);
+    }
+    if (out->into) CloseHandle(out->into);
     kal_free(out->bytes, out->len, 8);
     *out = {};
 }
@@ -264,7 +319,7 @@ int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
     HANDLE pipe = static_cast<HANDLE>(okw::unpack(c.h));
     if (!pipe) return kal_err_invalid;
     okw_outgoing out{};
-    if (const int rc = okw_channel_compose(bytes, len, handles, count, &out); rc != kal_ok) return rc;
+    if (const int rc = okw_channel_compose(c, bytes, len, handles, count, &out); rc != kal_ok) return rc;
     transfers one(pipe);
     const DWORD e = one.event == nullptr ? static_cast<DWORD>(ERROR_NOT_ENOUGH_MEMORY)
                                          : one.outcome(WriteFile(pipe, out.bytes, out.len, &one.moved, one.next()));
@@ -303,8 +358,11 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
     const kal_uintptr n = *count;
     const unsigned char* body = head + kHead + n * kEntry;
     for (kal_uintptr i = 0; i < *len; ++i) static_cast<unsigned char*>(bytes)[i] = body[i];
+    const bool placed = (get_u32(head) & kPlaced) != 0;
+    if (!placed) spoke(c, get_u32(head + 4));
     if (n == 0) return kal_ok;
-    HANDLE sender = OpenProcess(PROCESS_DUP_HANDLE, FALSE, get_u32(head + 4));
+    if (placed && (get_u32(head + 4) != GetCurrentProcessId() || integrity(GetCurrentProcess()) >= kMediumIntegrity)) return kal_err_io;
+    HANDLE sender = placed ? GetCurrentProcess() : OpenProcess(PROCESS_DUP_HANDLE, FALSE, get_u32(head + 4));
     if (sender == nullptr) return okw::translate_win32(GetLastError());
     int rc = kal_ok;
     for (kal_uintptr i = 0; i < n; ++i) {

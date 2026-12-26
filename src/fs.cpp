@@ -978,6 +978,9 @@ int kal_fs_seek(kal_file f, kal_i64 offset, int whence, kal_u64* result) {
 // first in a slot indexed as the generations are (src/handle.h), installed by
 // one exchange, and closed with the file. A handle beyond the bound the slots
 // cover is given a second handle for the one transfer.
+//
+// A FILE THAT NOBODY MAY OPEN AGAIN has no second handle: a file with no name is one (it has a name here, and shares
+// it with nobody, `anonymous_file'). Its transfers at an offset are the first handle's, whose position is put back.
 namespace {
 void* open_second(void* h) {
     okw::io_status_block s{};
@@ -1015,7 +1018,8 @@ void positional_for(void* h, positional& p) {
 
 // A range the first handle has locked is refused to the second, which is another holder to the system.
 // The transfer is then the first's, and its position put back. A transfer without an offset that another
-// context makes upon the file meanwhile would begin elsewhere; it holds the lock, and is one program.
+// context makes upon the file meanwhile would begin elsewhere; it holds the lock, and is one program. So it is
+// with a file that has no second handle.
 SRWLOCK_ g_own_position{};
 struct first_handle {
     void* h;
@@ -1036,15 +1040,14 @@ kal_intptr kal_fs_read_at(kal_file f, void* buf, kal_uintptr len, kal_u64 offset
     if (!h) return -kal_err_invalid;
     positional p;
     positional_for(h, p);
-    if (!p.h) return -kal_err_io;
     OVERLAPPED ov{};
     ov.u.Offset = static_cast<DWORD>(offset);
     ov.u.OffsetHigh = static_cast<DWORD>(offset >> 32);
     const DWORD want = len > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(len);
     DWORD got = 0;
-    if (!ReadFile(p.h, buf, want, &got, &ov)) {
-        DWORD err = GetLastError();
-        if (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, offset, offset + want)) {
+    if (!p.h || !ReadFile(p.h, buf, want, &got, &ov)) {
+        DWORD err = p.h ? GetLastError() : 0;
+        if (!p.h || (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, offset, offset + want))) {
             const first_handle own(h);
             err = ReadFile(h, buf, want, &got, &ov) ? 0 : GetLastError();
         }
@@ -1059,7 +1062,6 @@ kal_intptr kal_fs_write_at(kal_file f, const void* buf, kal_uintptr len, kal_u64
     if (!h) return -kal_err_invalid;
     positional p;
     positional_for(h, p);
-    if (!p.h) return -kal_err_io;
     const auto* b = static_cast<const unsigned char*>(buf);
     kal_uintptr done = 0;
     while (done < len) {
@@ -1070,9 +1072,9 @@ kal_intptr kal_fs_write_at(kal_file f, const void* buf, kal_uintptr len, kal_u64
         const kal_uintptr want = len - done;
         const DWORD chunk = want > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(want);
         DWORD wrote = 0;
-        if (!WriteFile(p.h, b + done, chunk, &wrote, &ov)) {
-            DWORD err = GetLastError();
-            if (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, at, at + chunk)) {
+        if (!p.h || !WriteFile(p.h, b + done, chunk, &wrote, &ov)) {
+            DWORD err = p.h ? GetLastError() : 0;
+            if (!p.h || (err == ERROR_LOCK_VIOLATION && okw::locks::held(h, at, at + chunk))) {
                 const first_handle own(h);
                 err = WriteFile(h, b + done, chunk, &wrote, &ov) ? 0 : GetLastError();
             }

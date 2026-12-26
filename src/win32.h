@@ -765,6 +765,11 @@ OKW_IMPORT DWORD OKW_API RtlNtStatusToDosError(long);
 // The program that started this one, for a grant's variable (0.23): the record
 // this system keeps of a process, whose sixth word is its parent's identifier.
 OKW_IMPORT long  OKW_API NtQueryInformationProcess(HANDLE, int, LPVOID, ULONG, ULONG*);
+// What a program's token says, for the level it runs at (src/channel.cpp).
+OKW_IMPORT long  OKW_API NtOpenProcessToken(HANDLE, DWORD, HANDLE*);
+OKW_IMPORT long  OKW_API NtQueryInformationToken(HANDLE, int, LPVOID, ULONG, ULONG*);
+inline constexpr DWORD TOKEN_QUERY_ = 0x0008u;
+inline constexpr int   kTokenIntegrityLevel = 25;
 
 // ── advapi32: the user's credential store (openkal 0.26.2) ──────────────────
 //

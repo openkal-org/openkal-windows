@@ -28,6 +28,13 @@ so does a mapped file that is to be shortened (`map.h`).
 Corrected: `KAL_FS_PROP_CASE_SENSITIVE` is asked of the directory, and stated of one that is marked so (Windows 10 1803). It was stated for
 every directory of NTFS, whose volume says that it could tell such names apart, while the names here do not.
 
+Corrected: a program that gave up its rights (low integrity) received no handle: it opens no program above it, and every handle of a
+message was taken out of its sender. Such a receiver is given the handles, by the sender, once it has spoken (`src/channel.cpp`).
+What a message says is the receiver's already is believed by a program below medium integrity alone.
+
+Corrected: a transfer at an offset of a file with no name was `kal_err_io`. The file has a name on this system and shares it with
+nobody, so there is no second handle to transfer through; the first is used, and its position put back.
+
 ## What 0.24.10 changes
 
 This implementation is built over openkal 0.27.4 as well as over 0.27.5. A build holds one openkal, and a platform names

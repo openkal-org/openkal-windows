@@ -449,7 +449,7 @@ int submit_message(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, kal_m
     if (!o) return kal_err_no_memory;
     o->message = true;
     o->msg = msg;
-    const int refused = kind == op_kind::send ? okw_channel_compose(msg->bytes, msg->len, msg->handles, msg->count, &o->out) : kal_ok;
+    const int refused = kind == op_kind::send ? okw_channel_compose(kal_conn{ okw::conn_word(word) }, msg->bytes, msg->len, msg->handles, msg->count, &o->out) : kal_ok;
     if (const int e = place(q, o); e != kal_ok) return e;
     DWORD moved = 0;
     const BOOL ok = refused != kal_ok         ? FALSE

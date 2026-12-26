@@ -79,8 +79,9 @@ void okw_channel_listener_close(kal_listener l);
 // For the queue (event.cpp), whose transfers the system completes: a message as its pipe takes it; the instance
 // a listener waits on, and the same made where there is none; what an accept upon it answers where a connector
 // was there before, and the connection that instance has become.
-struct okw_outgoing { unsigned char* bytes; kal_u32 len; };
-int okw_channel_compose(const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out);
+// `into' is the program the copies of its handles were put into, or null where they are this one's.
+struct okw_outgoing { unsigned char* bytes; kal_u32 len; void* into; };
+int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count, okw_outgoing* out);
 void okw_channel_discard(okw_outgoing* out, bool sent);
 void* okw_channel_waiting(kal_listener l);
 void* okw_channel_ready(kal_listener l);
