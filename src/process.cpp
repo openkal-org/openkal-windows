@@ -3,6 +3,7 @@
 #include "handle.h"
 #include "rights.h"
 #include "lent.h"
+#include "names.h"
 #include <openkal/env.h>
 #include <openkal/process.h>
 #include <openkal/memory.h>
@@ -180,7 +181,7 @@ okw_uptr given_name(kal_dir at_start, HANDLE dir, wchar_t* out) {
 SRWLOCK_ g_starting{};
 
 // The granted directories and the records of recorded ones (0.23).
-constexpr kal_uintptr kMaxGrants = 64;
+using okw::kMaxGrants;
 
 struct inheritance {
     HANDLE handle[3]{};
@@ -1144,6 +1145,24 @@ int kal_process_spawn(const kal_spawn* how,
     }
     image[at] = 0;
 
+    // A PROGRAM IS STARTED BY ITS WHOLE NAME. Where the base's names lead nowhere else (0.24.12), its parts
+    // and the program itself are held until it is started, so that the name reaches what was looked at. A command file is
+    // not: the interpreter this system starts for one opens it by its name later.
+    const okw::held_parts parts(dir, path, path_len, okw::held_parts::last::itself);
+    if (!okw::ok(parts.status())) return okw::refused(parts.status(), dir);
+    if (void* program = parts.itself(); program != nullptr) {
+        kal_node_info node{};
+        node.self_size = sizeof node;
+        const int e = okw::kind_of_open_node(program, &node);
+        if (e != kal_ok) return e;
+        if (node.kind == kal_node_link || node.kind == kal_node_other) return kal_err_permission;
+        const auto ends = [&](const wchar_t* with) {
+            for (okw_uptr i = 0; i < 4; ++i) if (at < 4 || lower(image[at - 4 + i]) != with[i]) return false;
+            return true;
+        };
+        if (ends(L".bat") || ends(L".cmd")) return kal_err_not_supported;
+    }
+
     // The same naming the image's directory has, upon the other directory.
     wchar_t* cwd = work->cwd;
     if (given_name(how->work, run, cwd) == 0) return okw::translate_win32(GetLastError());
@@ -1794,6 +1813,13 @@ namespace {
 bool ended_by_the_system(DWORD code) {
     return (code & 0xFFFF0000u) == 0xC0000000u || code == 0x80000002u /* misalignment */
         || code == 0x80000003u /* a breakpoint */ || code == 0xFFFFFFFFu || code == STATUS_CONTROL_C_EXIT_;
+}
+
+// As many as a start duplicates into the program it starts, and that one takes over (fs.cpp).
+int kal_process_limits(kal_uintptr* grants) {
+    if (grants == nullptr) return kal_err_invalid;
+    *grants = kMaxGrants;
+    return kal_ok;
 }
 }  // namespace
 

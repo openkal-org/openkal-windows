@@ -52,6 +52,7 @@ GetLogicalDrives
 GetLogicalProcessorInformationEx
 GetModuleFileNameW
 GetNamedPipeInfo
+GetNumberOfConsoleInputEvents
 GetOverlappedResult
 GetProcAddress
 GetProcessAffinityMask
@@ -92,6 +93,7 @@ QueryInformationJobObject
 QueryPerformanceCounter
 QueryPerformanceFrequency
 QueryThreadCycleTime
+ReadDirectoryChangesW
 ReadFile
 ReadProcessMemory
 RegisterWaitForSingleObject

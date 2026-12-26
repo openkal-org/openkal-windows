@@ -223,7 +223,8 @@ struct file_fs_attribute_information {
 };
 
 enum : unsigned long {
-    fs_case_sensitive_search  = 0x00000001u,
+    fs_persistent_acls = 0x00000008u,              // the volume records who may use a file
+    fs_read_only_volume = 0x00080000u,             // nothing on the volume is written
     fs_supports_reparse_points = 0x00000080u,
     fs_supports_posix_unlink_rename = 0x00000400u,
     fs_supports_hard_links = 0x00400000u,          // FILE_SUPPORTS_HARD_LINKS (0.25)
@@ -248,6 +249,7 @@ enum : int {
     file_link_information_class      = 11,   // the rename record's layout (0.25)
     file_attribute_tag_information_class = 35,
     file_id_full_directory_information_class = 38,
+    file_case_sensitive_information_class = 71,    // of a directory: whether its names are (Windows 10 1803)
 };
 
 // The classes NtQueryVolumeInformationFile takes.
@@ -285,6 +287,16 @@ enum : unsigned long {
     // Opens the node itself rather than what its content names.
     file_open_reparse_point     = 0x00200000,
     obj_case_insensitive   = 0x00000040,
+    // No link is followed, in any part of the name (Windows 10 1607; names.h).
+    obj_dont_reparse       = 0x00001000,
+};
+
+// What NtQuerySecurityObject and NtSetSecurityObject are about.
+enum : unsigned long {
+    owner_security_information = 0x00000001,
+    dacl_security_information  = 0x00000004,
+    unprotected_dacl_security_information = 0x20000000,
+    protected_dacl_security_information   = 0x80000000,
 };
 
 extern "C" {
@@ -333,6 +345,10 @@ __declspec(dllimport) long __stdcall NtLockFile(void* handle, void* event, void*
 __declspec(dllimport) long __stdcall NtUnlockFile(void* handle, io_status_block* status,
                               okw_i64* offset, okw_i64* length, okw_uptr key);
 __declspec(dllimport) unsigned long __stdcall RtlNtStatusToDosError(long status);
+// Who may use a node (0.24.12, KAL_RENAME_KEEP_ACCESS): its security descriptor, in one block.
+__declspec(dllimport) long __stdcall NtQuerySecurityObject(void* handle, unsigned long about, void* descriptor,
+                                      unsigned long length, unsigned long* needed);
+__declspec(dllimport) long __stdcall NtSetSecurityObject(void* handle, unsigned long about, void* descriptor);
 }
 
 inline bool ok(long status) { return status >= 0; }
@@ -354,6 +370,12 @@ inline constexpr long status_buffer_overflow = static_cast<long>(0x80000005ul);
 inline constexpr long status_not_implemented = static_cast<long>(0xC0000002ul);
 inline constexpr long status_alerted         = 0x101;    // a success: the wait was ended before it had anything
 inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000279ul);   // no open reaches the node
+inline constexpr long status_reparse_point_encountered = static_cast<long>(0xC000050Bul);  // names.h
+inline constexpr long status_access_denied     = static_cast<long>(0xC0000022ul);
+inline constexpr long status_not_supported     = static_cast<long>(0xC00000BBul);
+inline constexpr long status_sharing_violation = static_cast<long>(0xC0000043ul);
+inline constexpr long status_delete_pending    = static_cast<long>(0xC0000056ul);
+inline constexpr long status_cannot_delete     = static_cast<long>(0xC0000121ul);
 
 // --- translation -------------------------------------------------------------
 //
@@ -361,7 +383,11 @@ inline constexpr long status_reparse_tag_not_handled = static_cast<long>(0xC0000
 // specification defines. A table preserves the naturalness clause 7.1 requires;
 // reconstructing a foreign namespace would not.
 int translate_win32(unsigned long e);
-inline int translate_nt(long status) { return translate_win32(RtlNtStatusToDosError(status)); }
+// A NAME THAT IS GOING, WHILE SOMEBODY STILL HOLDS ITS FILE, is told from one that may not be used: the system's own
+// translation is ERROR_ACCESS_DENIED for both.
+inline int translate_nt(long status) {
+    return status == status_delete_pending ? static_cast<int>(kal_err_again) : translate_win32(RtlNtStatusToDosError(status));
+}
 
 // --- names -------------------------------------------------------------------
 //

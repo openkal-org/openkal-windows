@@ -2,6 +2,51 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.12 adds (openkal 0.27.6)
+
+It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declared in `src/interface.h`.
+
+- **Names that lead nowhere** (`KAL_DIR_NO_RESOLVE`, `src/names.h`): the object manager's `OBJ_DONT_REPARSE`. Whether the system
+  knows it (Windows 10 1607) is asked of a drive's letter, which is a link of its own; one that does not refuses the right.
+  A program's start, a link's making, a rename's new name and a connection at a name take whole names here, so the parts
+  are held while they run, shared with nobody who would rename them. Three things are refused that cannot be made sure of: a stream's
+  listener at a name and a command file (`kal_err_not_supported`), and a volume mounted at a directory (`kal_err_permission`).
+- **Who may use a file that replaces another** (`KAL_RENAME_KEEP_ACCESS`): its owner and its access list, on a volume that
+  records them. An owner this user may not name is `kal_err_permission`.
+- **Whether a node may be written** (`kal_fs_set_writable_at`): the attribute `FILE_ATTRIBUTE_READONLY`. This system heeds it of
+  a file, and changes the names of a directory whatever is recorded of it.
+- **A directory's names** (`kal_event_watch`): `ReadDirectoryChangesW`, completed by the queue's port. `KAL_EVENT_PROP_WATCH_WRITES`
+  is not stated: this system tells of a write once the file is closed or written out, and a file may stay open.
+- **A bound upon connecting** (`kal_timeout_conn_open`): `select` for an address, the wait for the pipe for messages. At a stream's name
+  a listener that takes no more and one that is gone may be refused in the same words; within a bound both are `kal_err_again`.
+- **How many directories a start gives** (`kal_process_limits`): 64.
+- **Not claimed:** which names were changed in a directory whose changes are kept apart, as this system keeps none apart.
+
+**A file another program holds is `kal_err_again`** and no longer `kal_err_permission`: one opened without the sharing that is asked
+for, one whose name is going while it is held, and one that a program runs from. A refusal of the system's that does not say which
+it is, of a rename over such a file, is asked again for the file itself. A file this user may not use stays `kal_err_permission`, and
+so does a mapped file that is to be shortened (`map.h`).
+
+Corrected: `KAL_FS_PROP_CASE_SENSITIVE` is asked of the directory, and stated of one that is marked so (Windows 10 1803). It was stated for
+every directory of NTFS, whose volume says that it could tell such names apart, while the names here do not.
+
+Corrected: a key could stay behind a read. Where a program reads keys as they come, this system's console does not always show a
+key that comes right behind another to a read that is waiting: what a person pressed last was read with their next key. A read of
+such a console waits for its handle first (`src/stream.cpp`).
+
+Corrected: a program that gave up its rights (low integrity) received no handle: it opens no program above it, and every handle of a
+message was taken out of its sender. Such a receiver is given the handles, by the sender, once it has spoken (`src/channel.cpp`).
+What a message says is the receiver's already is believed by a program below medium integrity alone.
+
+Corrected: a transfer at an offset of a file with no name was `kal_err_io`. The file has a name on this system and shares it with
+nobody, so there is no second handle to transfer through; the first is used, and its position put back.
+
+Corrected: a lock outlived its file where the program had the same open file a second time, as one that came over a connection
+twice: the system gives a program's locks back with its last handle. They are given back when the file is closed.
+
+Known: with the GNU ABI a program needs a linker that takes a weak definition from another object (`src/own_process.cpp`, since 0.24.8).
+GNU ld 2.47 does (mingw-cross-gcc 16.2.0); 2.44 (16.1.0) does not, and reports `openkal_process_lent` as undefined.
+
 ## What 0.24.11 corrects
 
 A program that is started by one without a console has the streams of its starter, where the start states none. Since

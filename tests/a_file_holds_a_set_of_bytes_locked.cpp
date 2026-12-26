@@ -1,6 +1,7 @@
 // What a file holds locked is a set of bytes (openkal 0.27.5, SPEC.md entry 10), which this system's
 // locks are not (src/locks.h), and a holder reads and writes at an offset within its own lock: such a
 // transfer is made through a second handle, which this system takes for another holder.
+#include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/types.h>
 import std;
@@ -81,4 +82,24 @@ UTest own{"a holder reads and writes within its own lock, and its position stays
     expect(kal_fs_seek(p.a, 0, KAL_SEEK_CURRENT, &at) == kal_ok && at == 7);
     expect(kal_fs_unlock(p.a, 0, 10) == kal_ok);
     expect(kal_fs_read_at(p.b, read, 3, 3) == 3 && std::string_view(read) == "3xy");
+}};
+
+UTest gone{"a lock goes with its file, although the program has the same open file a second time", [] {
+    const pair p;
+    kal_conn mine{}, theirs{};
+    expect(fatal(kal_conn_pair(KAL_CONN_MESSAGE | KAL_CONN_HANDLES, &mine, &theirs) == kal_ok));
+    char byte = 1;
+    const auto comes = [&](kal_file f) {
+        kal_handle handle{ KAL_KIND_FILE, f.h }, come{};
+        kal_message out{ sizeof(kal_message), &byte, 1, &handle, 1 }, in{ sizeof(kal_message), &byte, 1, &come, 1 };
+        kal_uintptr sent = 0;
+        expect(kal_conn_send(mine, &out, &sent) == kal_ok && kal_conn_recv(theirs, &in) == kal_ok && in.count == 1 && come.kind == KAL_KIND_FILE);
+        return kal_file{ come.h };
+    };
+    const auto first = comes(p.a), second = comes(p.a);
+    expect(kal_fs_lock(first, 0, 0, X) == kal_ok && kal_fs_lock(p.b, 0, 0, X) == kal_err_again);
+    kal_close(kal_handle{ KAL_KIND_FILE, first.h });
+    expect(kal_fs_lock(p.b, 0, 0, X) == kal_ok) << "nobody holds it any more";
+    expect(kal_fs_unlock(p.b, 0, 0) == kal_ok && kal_fs_lock(second, 0, 0, X) == kal_ok);
+    for (const auto h : { kal_handle{ KAL_KIND_FILE, second.h }, kal_handle{ KAL_KIND_CONN, mine.h }, kal_handle{ KAL_KIND_CONN, theirs.h } }) kal_close(h);
 }};

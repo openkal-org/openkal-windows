@@ -106,6 +106,9 @@ struct network_calls {
     // Version 0.24.1: an accept through a completion port (src/event.cpp).
     pfn_WSAIoctl        ioctl;
     pfn_setsockopt      set_option;
+    // Version 0.24.12: a connect within a bound (src/net.cpp).
+    pfn_getsockopt      option;
+    pfn_select          select;
 };
 
 inline network_calls& net_calls() {
@@ -144,6 +147,8 @@ inline bool ensure_network() {
     c.recv_from_ov = reinterpret_cast<pfn_WSARecvFrom>(at("WSARecvFrom"));
     c.ioctl        = reinterpret_cast<pfn_WSAIoctl>(at("WSAIoctl"));
     c.set_option   = reinterpret_cast<pfn_setsockopt>(at("setsockopt"));
+    c.option       = reinterpret_cast<pfn_getsockopt>(at("getsockopt"));
+    c.select       = reinterpret_cast<pfn_select>(at("select"));
 
     // EVERY ONE OF THEM, OR NONE. A table with one null entry is worse than
     // no table: the operations that resolved would work and the one that did
@@ -152,7 +157,8 @@ inline bool ensure_network() {
     if (!start || !c.last_error || !c.socket || !c.close || !c.bind ||
         !c.listen || !c.accept || !c.connect || !c.shutdown || !c.sockname ||
         !c.peername || !c.send_to || !c.recv_from || !c.poll ||
-        !c.send_to_ov || !c.recv_from_ov || !c.ioctl || !c.set_option) {
+        !c.send_to_ov || !c.recv_from_ov || !c.ioctl || !c.set_option ||
+        !c.option || !c.select) {
         c.ready = -1;
         return false;
     }
