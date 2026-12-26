@@ -1,4 +1,4 @@
-// A name beneath a directory, opened by the object manager; and one that leads nowhere else (0.24.11,
+// A name beneath a directory, opened by the object manager; and one that leads nowhere else (0.24.12,
 // KAL_DIR_NO_RESOLVE, SPEC.md clause 7.16).
 //
 // THIS SYSTEM GOES ON THROUGH A LINK UNLESS IT IS TOLD NOT TO, and is told by an attribute of the name

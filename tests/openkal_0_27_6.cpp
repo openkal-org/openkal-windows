@@ -1,4 +1,4 @@
-// What openkal-windows 0.24.11 does for openkal 0.27.6, as this system does it, beside programs that know nothing of
+// What openkal-windows 0.24.12 does for openkal 0.27.6, as this system does it, beside programs that know nothing of
 // openkal: the system's own calls stand for them.
 //
 // A NAME THAT LEADS NOWHERE (clause 7.16) while another thread puts a junction in its place again and again.

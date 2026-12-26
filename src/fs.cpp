@@ -1300,7 +1300,7 @@ int kal_fs_info(kal_dir base, const char* name, kal_uintptr len,
                            okw::file_open, options, &h);
     // One that no open reaches is described all the same, opened as itself; where a link led to it
     // that is the link, and what the name refers to is neither a file nor a directory.
-    // Beneath a handle whose names lead nowhere the same is found of a link, whose target is not told (0.24.11).
+    // Beneath a handle whose names lead nowhere the same is found of a link, whose target is not told (0.24.12).
     const bool unled = (rights & okw::rights::unled) != 0;
     const bool unreached = r == okw::status_reparse_tag_not_handled || (unled && r == okw::status_reparse_point_encountered && !(flags & KAL_FS_NO_RESOLVE));
     if (unreached) r = open_relative(root, name, len, FILE_READ_ATTRIBUTES, okw::file_open, options | okw::file_open_reparse_point, &h);
@@ -1515,7 +1515,7 @@ static record made_writable(void* root, const char* name, kal_uintptr len) {
     return was;
 }
 
-// WHETHER A FILE CANNOT BE REPLACED BECAUSE IT IS HELD (0.24.11). A rename that meets such a file answers
+// WHETHER A FILE CANNOT BE REPLACED BECAUSE IT IS HELD (0.24.12). A rename that meets such a file answers
 // STATUS_ACCESS_DENIED, as for one this user may not replace; asked for itself, the first is a violation of
 // its sharing. One that runs is shared for a removal and not for writing.
 static bool held_by_another(void* root, const char* name, kal_uintptr len) {
@@ -1570,7 +1570,7 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
         return d;
     };
     long d = dispose();
-    // Refused for that record, or, where there is none, for a program that runs from the file: held (0.24.11).
+    // Refused for that record, or, where there is none, for a program that runs from the file: held (0.24.12).
     bool runs = false;
     if (d == okw::status_cannot_delete) {
         const record was = made_writable(root, name, len);
@@ -1584,7 +1584,7 @@ int kal_fs_remove(kal_dir base, const char* name, kal_uintptr len) {
     return kal_ok;
 }
 
-// WHO MAY USE THE FILE THAT TAKES ANOTHER'S NAME (0.24.11, KAL_RENAME_KEEP_ACCESS) is in its security descriptor: its
+// WHO MAY USE THE FILE THAT TAKES ANOTHER'S NAME (0.24.12, KAL_RENAME_KEEP_ACCESS) is in its security descriptor: its
 // owner and the list of who may do what. The list goes to the new file whole, with whether the directory's own may
 // be added to it; the owner only where it is another, since an ordinary user gives a file to nobody else and is
 // then refused. `h' is the new file, opened to have its list changed; `was' the one that has the name.
@@ -2051,11 +2051,11 @@ kal_uintptr kal_fs_props(kal_dir d) {
     kal_uintptr p = conservative;
     // WHETHER NAMES THAT DIFFER ONLY IN CASE ARE TWO is asked of the directory (Windows 10 1803), which is one a person or
     // the Linux subsystem marked so, and of no other. What the volume says of itself (FILE_CASE_SENSITIVE_SEARCH) is
-    // that it could keep them apart, and NTFS says it everywhere: until 0.24.11 that was taken for the answer.
+    // that it could keep them apart, and NTFS says it everywhere: until 0.24.12 that was taken for the answer.
     unsigned long sensitive = 0;
     if (okw::ok(okw::NtQueryInformationFile(h, &s, &sensitive, sizeof sensitive, okw::file_case_sensitive_information_class)) && (sensitive & 1u) != 0)
         p |= KAL_FS_PROP_CASE_SENSITIVE;
-    // Who may use a file goes to the one that replaces it (0.24.11) where the volume records it.
+    // Who may use a file goes to the one that replaces it (0.24.12) where the volume records it.
     if (a.info.attributes & okw::fs_persistent_acls) p |= KAL_FS_PROP_RENAME_KEEP_ACCESS;
 
     // LINKS ARE REPORTED AND ARE NOT MADE, AND THE ASYMMETRY IS THIS

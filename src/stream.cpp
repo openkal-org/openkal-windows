@@ -67,7 +67,7 @@ bool read_once(void* h, void* buf, DWORD want, DWORD* got, DWORD* err) {
         if (!ok) *err = GetLastError();
         return ok;
     }
-    // A KEY IS NOT LEFT BEHIND A READ THAT WAITS (0.24.11). Where keys are read as they come, a read that waits in the console
+    // A KEY IS NOT LEFT BEHIND A READ THAT WAITS (0.24.12). Where keys are read as they come, a read that waits in the console
     // may miss one that comes right behind another: it is delivered with the next key a person presses. Measured on Windows
     // Server 2025 with this system's own calls, ReadFile and ReadConsoleW alike: the end of about one line in two thousand
     // typed in two pieces, one in sixty of those a program passed on. No read waits, then: the console's handle says when

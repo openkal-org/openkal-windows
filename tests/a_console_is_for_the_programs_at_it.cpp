@@ -1,7 +1,8 @@
 // A console is for the programs that are attached to it (0.24.7). Its stream is carried by no connection, for a copy of its
 // handle in another program is that program's own console or none (clause 7.22); and a program that has no console
-// opens no window on the person's desktop by starting one. What is typed there to interrupt ends no read of a program that
-// takes requests over, and is for the unit that was given the foreground.
+// opens no window on the person's desktop by starting one, which has its starter's streams all the same (0.24.11). What is
+// typed there to interrupt ends no read of a program that takes requests over, and is for the unit that was given the
+// foreground.
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -25,6 +26,7 @@ OKW_IMPORT BOOL OKW_API FreeConsole(void);
 OKW_IMPORT void* OKW_API GetConsoleWindow(void);
 OKW_IMPORT UINT OKW_API GetConsoleCP(void);
 OKW_IMPORT unsigned long long OKW_API GetTickCount64(void);
+OKW_IMPORT BOOL OKW_API SetStdHandle(DWORD, HANDLE);
 }
 constexpr DWORD kPseudoConsole = 0x00020016u;    // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
 
@@ -62,6 +64,7 @@ int console_here() {
     return window && visible && visible(window) ? kSeen : kUnseen;
 }
 const child kSays{"says", [](std::vector<std::string>) { return console_here(); }};
+const child kTells{"tells", [](std::vector<std::string>) { return kal_stream_write(kal_stdout(), "told", 4) == 4 ? 40 : 41; }};
 // Reads one line, with requests taken over: 20 where it got it after an interrupt.
 const child kReads{"reads", [](std::vector<std::string>) {
     const auto* asked = static_cast<const volatile kal_u32*>(kal_process_stop_requested());
@@ -297,4 +300,22 @@ UTest a_program_without_a_console_opens_no_window{"a_program_without_a_console_o
     expect(started == kUnseen) << started;
     const int without = status_of("says", volume, kNoStreams | KAL_SPAWN_NO_TERMINAL);
     expect(without == kNone) << without;
+
+    // The streams it states none of are its starter's, with a console of its own as without one.
+    for (const kal_uintptr flags : {kal_uintptr{0}, kal_uintptr{KAL_SPAWN_NO_TERMINAL}}) {
+        kal_stream reads{}, writes{};
+        expect(fatal(kal_process_pipe(&reads, &writes) == kal_ok));
+        const HANDLE before = GetStdHandle(STD_OUTPUT_HANDLE);
+        SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(writes.h));
+        const int told = status_of("tells", volume, KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_ERR | flags);
+        const int alone = status_of("tells", volume, flags);    // none stated
+        SetStdHandle(STD_OUTPUT_HANDLE, before);
+        kal_close(kal_handle{ KAL_KIND_STREAM_OWNED, writes.h });
+        std::string heard;
+        char piece[16];
+        for (kal_intptr n; (n = kal_stream_read(reads, piece, sizeof piece)) > 0;) heard.append(piece, static_cast<std::size_t>(n));
+        kal_close(kal_handle{ KAL_KIND_STREAM_OWNED, reads.h });
+        expect(told == 40 && alone == 40) << told << " " << alone;
+        expect(heard == "toldtold") << "\"" << heard << "\", flags " << flags;
+    }
 }};

@@ -1145,7 +1145,7 @@ int kal_process_spawn(const kal_spawn* how,
     }
     image[at] = 0;
 
-    // A PROGRAM IS STARTED BY ITS WHOLE NAME. Where the base's names lead nowhere else (0.24.11), its parts
+    // A PROGRAM IS STARTED BY ITS WHOLE NAME. Where the base's names lead nowhere else (0.24.12), its parts
     // and the program itself are held until it is started, so that the name reaches what was looked at. A command file is
     // not: the interpreter this system starts for one opens it by its name later.
     const okw::held_parts parts(dir, path, path_len, okw::held_parts::last::itself);
@@ -1226,9 +1226,23 @@ int kal_process_spawn(const kal_spawn* how,
     startup.cb = sizeof(STARTUPINFOW);
     bool inherit = false;
     const bool grants = how->grants != nullptr;
+    // A PROGRAM WITHOUT A CONSOLE OPENS NO WINDOW BY STARTING ONE (0.24.7). The system gives a console program its
+    // starter's console, and where that has none, one of its own with a window: a service started without a terminal
+    // (clause 7.21) put a window on the person's desktop with each program it started. What it starts has a console
+    // without a window instead, which the programs started from there have as well, by whatever means.
+    const bool windowless = !no_terminal && GetConsoleCP() == 0;
+    // ITS STREAMS ARE STATED THEN (0.24.11). To a program that shares its starter's console the system hands the
+    // standard handles on by itself, and to one that has a console of its own, or none, it does not: what such a
+    // program wrote to the streams it was to have of its starter was shown nowhere.
+    DWORD unused = 0;
+    const auto has = [&](DWORD standard) {
+        const HANDLE h = GetStdHandle(standard);
+        return h != nullptr && h != INVALID_HANDLE_VALUE && GetHandleInformation(h, &unused);
+    };
+    const bool apart = (windowless || no_terminal) && (has(STD_INPUT_HANDLE) || has(STD_OUTPUT_HANDLE) || has(STD_ERROR_HANDLE));
     // A start that grants places the streams as one that is given them does:
     // what it places is named in the list, and nothing else crosses.
-    if (grants || null_at != 0 || (streams && (streams->in.h || streams->out.h || streams->err.h))) {
+    if (grants || apart || null_at != 0 || (streams && (streams->in.h || streams->out.h || streams->err.h))) {
         auto placed = [&](kal_uintptr flag, kal_uintptr stream, DWORD standard) -> HANDLE {
             if (null_at & flag) return device.h;
             return stream ? reinterpret_cast<void*>(stream) : GetStdHandle(standard);
@@ -1268,12 +1282,7 @@ int kal_process_spawn(const kal_spawn* how,
         // SUSPENDED WHEN IT IS TO BE PLACED, so that nothing it starts can
         // escape the job before the job holds it.
         DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit ? 0x4u /* CREATE_SUSPENDED */ : 0u)
-                       | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u);
-        // A PROGRAM WITHOUT A CONSOLE OPENS NO WINDOW BY STARTING ONE (0.24.7). The system gives a console program its
-        // starter's console, and where that has none, one of its own with a window: a service started without a terminal
-        // (clause 7.21) put a window on the person's desktop with each program it started. What it starts has a console
-        // without a window instead, which the programs started from there have as well, by whatever means.
-        if (!no_terminal && GetConsoleCP() == 0) creation |= CREATE_NO_WINDOW;
+                       | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u) | (windowless ? CREATE_NO_WINDOW : 0u);
         BOOL  inherit_handles = FALSE;
         if (window.count > 0 && attrs.build(window)) {
             startup.cb = sizeof(STARTUPINFOEXW);

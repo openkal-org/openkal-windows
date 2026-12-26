@@ -191,7 +191,7 @@ int connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_
     const okw::directory dir(base.h);
     const local_name at(base, dir, name, len);
     if (at.e != kal_ok) return at.e;
-    // The node is held while the system goes to it by its whole name, where names lead nowhere else (0.24.11).
+    // The node is held while the system goes to it by its whole name, where names lead nowhere else (0.24.12).
     const okw::held_parts parts(dir, name, len, okw::held_parts::last::itself);
     if (!okw::ok(parts.status())) return okw::refused(parts.status(), dir);
     if (void* there = parts.itself(); there != nullptr) {

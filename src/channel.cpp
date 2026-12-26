@@ -24,7 +24,7 @@
 //
 //     <count: u32> <sender: u32> { <kind: u32> <value: u64> } x count <the caller's bytes>
 //
-// A PROGRAM THAT GAVE UP ITS RIGHTS IS GIVEN THE HANDLES INSTEAD (0.24.11). One that runs at low integrity
+// A PROGRAM THAT GAVE UP ITS RIGHTS IS GIVEN THE HANDLES INSTEAD (0.24.12). One that runs at low integrity
 // opens no program above it, so it can take nothing out of one. Whoever sends to it puts the copies into it:
 // the count is marked with `kPlaced', and the second word names the receiver. The sender knows the receiver
 // by what it received from it, so such a program speaks before it is given a handle. Values that somebody else
@@ -581,7 +581,7 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
         const DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND) return kal_err_not_found;   // nothing listens: a name left behind
         if (e != ERROR_PIPE_BUSY) return okw::translate_win32(e);
-        // Taken by a connector not yet accepted: wait for the next instance, within the bound (0.24.11). A wait
+        // Taken by a connector not yet accepted: wait for the next instance, within the bound (0.24.12). A wait
         // of zero is the pipe's own default here, and of the greatest one without end.
         DWORD ms = NMPWAIT_WAIT_FOREVER;
         if (ns != 0) {

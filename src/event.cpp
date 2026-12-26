@@ -22,7 +22,7 @@
 // instance its listener waits on. A send is the write of the composed message, which is the
 // record's until the pipe has it.
 //
-// A DIRECTORY'S NAMES (0.24.11) ARE THE SYSTEM'S OWN REPORT OF ITS CHANGES (ReadDirectoryChangesW), upon a handle the
+// A DIRECTORY'S NAMES (0.24.12) ARE THE SYSTEM'S OWN REPORT OF ITS CHANGES (ReadDirectoryChangesW), upon a handle the
 // operation opens for itself, since a directory's is not overlapped, and which goes with the record. What it says
 // of the names is not read, and one that did not fit is told with no names, which completes as any. That the directory is
 // removed ends the report with STATUS_DELETE_PENDING. The names alone are asked for, and KAL_EVENT_PROP_WATCH_WRITES

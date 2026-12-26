@@ -344,7 +344,7 @@ __declspec(dllimport) long __stdcall NtLockFile(void* handle, void* event, void*
 __declspec(dllimport) long __stdcall NtUnlockFile(void* handle, io_status_block* status,
                               okw_i64* offset, okw_i64* length, okw_uptr key);
 __declspec(dllimport) unsigned long __stdcall RtlNtStatusToDosError(long status);
-// Who may use a node (0.24.11, KAL_RENAME_KEEP_ACCESS): its security descriptor, in one block.
+// Who may use a node (0.24.12, KAL_RENAME_KEEP_ACCESS): its security descriptor, in one block.
 __declspec(dllimport) long __stdcall NtQuerySecurityObject(void* handle, unsigned long about, void* descriptor,
                                       unsigned long length, unsigned long* needed);
 __declspec(dllimport) long __stdcall NtSetSecurityObject(void* handle, unsigned long about, void* descriptor);

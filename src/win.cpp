@@ -85,7 +85,7 @@ int translate_win32(unsigned long e) {
         // device rather than a conflict with another holder --- and a caller
         // reading that would stop rather than retry.
         //
-        // A FILE ANOTHER PROGRAM HOLDS IS THE SAME ANSWER (0.24.11). It was
+        // A FILE ANOTHER PROGRAM HOLDS IS THE SAME ANSWER (0.24.12). It was
         // opened by one that shares it with nobody who wants what is asked for,
         // and that lasts as long as that program holds it. Until then it was
         // `permission', as for a file this user may not use, and a caller that

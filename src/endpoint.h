@@ -106,7 +106,7 @@ struct network_calls {
     // Version 0.24.1: an accept through a completion port (src/event.cpp).
     pfn_WSAIoctl        ioctl;
     pfn_setsockopt      set_option;
-    // Version 0.24.11: a connect within a bound (src/net.cpp).
+    // Version 0.24.12: a connect within a bound (src/net.cpp).
     pfn_getsockopt      option;
     pfn_select          select;
 };
