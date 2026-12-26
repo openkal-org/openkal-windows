@@ -5,10 +5,10 @@ functions are declared in `src/win32.h` and bound by `port/*.def`, so a C librar
 
 ```toml
 [dependencies]
-openkal = "^0.27.7"
+openkal = "^0.27.6"
 
 [target.'cfg(windows)'.dependencies]
-openkal-windows = "^0.24.13"
+openkal-windows = "^0.24.12"
 ```
 
 Every interface of openkal but `openkal.space` is provided, on `x86_64` and `aarch64`, with the GNU and the MSVC ABI.

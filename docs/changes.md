@@ -2,11 +2,6 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
-## What 0.24.13 adds (openkal 0.27.7)
-
-A message to an IPv4 broadcast address is sent to every host of the link (`KAL_DGRAM_PROP_BROADCAST`): `SO_BROADCAST` is set
-when a datagram endpoint is opened. It is built over openkal 0.27.4 to 0.27.6 as well, which have the position.
-
 ## What 0.24.12 adds (openkal 0.27.6)
 
 It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declared in `src/interface.h`.
@@ -53,6 +48,7 @@ Corrected: a program limits 4,096 units at once (64 before).
 
 Known: with the GNU ABI a program needs a linker that takes a weak definition from another object (`src/own_process.cpp`, since 0.24.8).
 GNU ld 2.47 does (mingw-cross-gcc 16.2.0); 2.44 (16.1.0) does not, and reports `openkal_process_lent` as undefined.
+- **A message to every host of a link** (`KAL_DGRAM_PROP_BROADCAST`): `SO_BROADCAST` is set when a datagram endpoint is opened.
 
 ## What 0.24.11 corrects
 
