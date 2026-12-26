@@ -2,6 +2,7 @@
 // handle in another program is that program's own console or none (clause 7.22); and a program that has no console
 // opens no window on the person's desktop by starting one. What is typed there to interrupt ends no read of a program that
 // takes requests over, and is for the unit that was given the foreground.
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 #include <openkal/fs.h>
 #include <openkal/process.h>
 #include <openkal/stream.h>
+#include <openkal/terminal.h>
 #include <openkal/types.h>
 import mcpplibs.mtest;
 
@@ -22,6 +24,7 @@ OKW_IMPORT BOOL OKW_API AllocConsole(void);
 OKW_IMPORT BOOL OKW_API FreeConsole(void);
 OKW_IMPORT void* OKW_API GetConsoleWindow(void);
 OKW_IMPORT UINT OKW_API GetConsoleCP(void);
+OKW_IMPORT unsigned long long OKW_API GetTickCount64(void);
 }
 constexpr DWORD kPseudoConsole = 0x00020016u;    // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
 
@@ -66,6 +69,22 @@ const child kReads{"reads", [](std::vector<std::string>) {
     char line[64]{};
     const kal_intptr n = kal_stream_read(kal_stdin(), line, sizeof line);
     return *asked == 0 ? 21 : n <= 0 ? 22 : line[0] == 'a' ? 20 : 23;
+}};
+
+// Reads keys as they come, and answers each line.
+const child kAnswers{"answers", [](std::vector<std::string>) {
+    kal_terminal_set_mode(kal_stdin(), KAL_TERM_PASS_CONTROL | KAL_TERM_PASS_INPUT);
+    kal_stream_write(kal_stdout(), "ready", 5);
+    std::string line;
+    char piece[256];
+    for (kal_intptr n; (n = kal_stream_read(kal_stdin(), piece, sizeof piece)) > 0;)
+        for (kal_intptr i = 0; i < n; ++i) {
+            if (piece[i] != '\r') { line += piece[i]; continue; }
+            const std::string answer = "<" + line + ">\r\n";
+            kal_stream_write(kal_stdout(), answer.data(), answer.size());
+            line.clear();
+        }
+    return 0;
 }};
 
 // The status of this program started again as that child, in a unit of its own where it is given the foreground.
@@ -164,6 +183,22 @@ public:
         WriteFile(keys_, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
         Sleep(500);
     }
+    // Whether a line whose keys come one right behind another is answered.
+    bool is_answered(std::string_view line) {
+        DWORD n = 0;
+        WriteFile(keys_, line.data(), static_cast<DWORD>(line.size()), &n, nullptr);
+        WriteFile(keys_, "\r", 1, &n, nullptr);
+        const std::string answer = "<" + std::string(line) + ">";
+        const unsigned long long until = GetTickCount64() + 3000;
+        said_.clear();
+        while (said_.find(answer) == said_.npos && GetTickCount64() < until) {
+            DWORD there = 0;
+            char piece[256];
+            if (PeekNamedPipe(shown_, nullptr, 0, nullptr, &there, nullptr) && there != 0 && ReadFile(shown_, piece, sizeof piece, &n, nullptr)) said_.append(piece, n);
+            else Sleep(0);
+        }
+        return said_.find(answer) != said_.npos;
+    }
     int ends() {
         if (WaitForSingleObject(program_.hProcess, 20000) != 0) return -1;
         DWORD status = 0;
@@ -222,6 +257,17 @@ UTest an_interrupt_ends_no_read{"an_interrupt_ends_no_read", [] {
     person.types("a\r");
     const int status = person.ends();
     expect(status == 20) << status;
+}};
+
+// The console's own read, waiting, misses about one in two thousand of these.
+UTest a_key_is_not_left_behind_a_read_that_waits{"a_key_is_not_left_behind_a_read_that_waits", [] {
+    Person person{"answers"};
+    expect(person.is_told("ready")) << person.said();
+    int lines = 0, left = 0;
+    for (const unsigned long long until = GetTickCount64() + 12000; GetTickCount64() < until && left == 0; ++lines)
+        if (!person.is_answered("w" + std::to_string(lines))) ++left;
+    std::printf("%d lines\n", lines);
+    expect(eq(left, 0) && lines > 1000) << lines << " lines; the last was shown as " << person.said();
 }};
 
 UTest an_interrupt_is_for_the_unit_in_the_foreground{"an_interrupt_is_for_the_unit_in_the_foreground", [] {

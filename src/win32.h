@@ -346,6 +346,7 @@ inline constexpr DWORD PIPE_SERVER_END               = 0x00000001u;
 OKW_IMPORT BOOL   OKW_API GetConsoleMode(HANDLE, DWORD*);
 OKW_IMPORT UINT   OKW_API GetConsoleCP(void);
 OKW_IMPORT BOOL   OKW_API SetConsoleMode(HANDLE, DWORD);
+OKW_IMPORT BOOL   OKW_API GetNumberOfConsoleInputEvents(HANDLE, DWORD*);
 
 // The console's dimensions, for openkal.terminal. The structure is this
 // environment's and is declared here for the reason every other structure in

@@ -53,6 +53,8 @@ bool overlapped_once(void* h, void* buf, DWORD want, bool write,
     return ok;
 }
 
+constexpr DWORD enable_line_input = 0x0002;
+
 // AN INTERRUPT IS NOT THE END OF WHAT IS TYPED (0.24.7). Ctrl-C ends the read that waits at a console with no bytes and
 // no failure, as Ctrl-Z at the beginning of a line does, which is the end. The object manager's own read tells the two
 // apart: the interrupted one answers STATUS_ALERTED, which `ReadFile' reports as success and says nothing of. A program
@@ -65,7 +67,15 @@ bool read_once(void* h, void* buf, DWORD want, DWORD* got, DWORD* err) {
         if (!ok) *err = GetLastError();
         return ok;
     }
+    // A KEY IS NOT LEFT BEHIND A READ THAT WAITS (0.24.11). Where keys are read as they come, a read that waits in the console
+    // may miss one that comes right behind another: it is delivered with the next key a person presses. Measured on Windows
+    // Server 2025 with this system's own calls, ReadFile and ReadConsoleW alike: the end of about one line in two thousand
+    // typed in two pieces, one in sixty of those a program passed on. No read waits, then: the console's handle says when
+    // something is there. A console that has gone says nothing, so it is looked at again meanwhile.
+    DWORD waiting = 0;
+    const bool as_they_come = (mode & enable_line_input) == 0 && GetNumberOfConsoleInputEvents(h, &waiting);
     for (;;) {
+        while (as_they_come && WaitForSingleObject(h, 1000) == WAIT_TIMEOUT_ && GetNumberOfConsoleInputEvents(h, &waiting)) {}
         okw::io_status_block done{};
         const long r = okw::NtReadFile(h, nullptr, nullptr, nullptr, &done, buf, want, nullptr, nullptr);
         if (r == okw::status_alerted) continue;
