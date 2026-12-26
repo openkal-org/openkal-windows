@@ -2,6 +2,11 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.13 adds (openkal 0.27.7)
+
+A message to an IPv4 broadcast address is sent to every host of the link (`KAL_DGRAM_PROP_BROADCAST`): `SO_BROADCAST` is set
+when a datagram endpoint is opened. It is built over openkal 0.27.4 to 0.27.6 as well, which have the position.
+
 ## What 0.24.12 adds (openkal 0.27.6)
 
 It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declared in `src/interface.h`.

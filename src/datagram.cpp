@@ -98,6 +98,9 @@ int kal_datagram_open(const kal_endpoint* local, kal_datagram* out) {
     const SOCKET s = n->socket(family, SOCK_DGRAM_, IPPROTO_UDP_, nullptr, 0,
                                WSA_FLAG_OVERLAPPED_);
     if (bad(s)) return okw::last_socket_error();
+    // KAL_DGRAM_PROP_BROADCAST: nothing is asked for first.
+    const int on = 1;
+    n->set_option(s, 0xffff /* SOL_SOCKET */, 0x0020 /* SO_BROADCAST */, reinterpret_cast<const char*>(&on), sizeof on);
 
     if (local != nullptr) {
         ksockaddr_storage ss{};
@@ -219,10 +222,6 @@ void okw_datagram_close(kal_datagram d) {
     if (auto* n = net()) n->close(s);
 }
 
-// Broadcast is not claimed. The system provides it only after SO_BROADCAST has
-// been set, and this interface has no operation that would set it; a word
-// claiming a facility no operation reaches is the disagreement clause 6.2 exists
-// to prevent.
-kal_uintptr okw_datagram_props(void) { return KAL_DGRAM_PROP_IPV6; }
+kal_uintptr okw_datagram_props(void) { return KAL_DGRAM_PROP_IPV6 | KAL_DGRAM_PROP_BROADCAST; }
 
 }  // extern "C"
