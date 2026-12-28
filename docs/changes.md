@@ -15,6 +15,8 @@ It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declare
   records them. An owner this user may not name is `kal_err_permission`.
 - **Whether a node may be written** (`kal_fs_set_writable_at`): the attribute `FILE_ATTRIBUTE_READONLY`. This system heeds it of
   a file, and changes the names of a directory whatever is recorded of it.
+- **A directory's names, committed**, is not offered: `kal_fs_flush_dir` is `kal_err_not_supported`, and `KAL_FS_PROP_DURABLE_NAMES` is
+  not stated. This system documents a flush of a file and of a volume, and none of a directory.
 - **A directory's names** (`kal_event_watch`): `ReadDirectoryChangesW`, completed by the queue's port. `KAL_EVENT_PROP_WATCH_WRITES`
   is not stated: this system tells of a write once the file is closed or written out, and a file may stay open.
 - **A bound upon connecting** (`kal_timeout_conn_open`): `select` for an address, the wait for the pipe for messages. At a stream's name
@@ -48,6 +50,7 @@ Corrected: a program limits 4,096 units at once (64 before).
 
 Known: with the GNU ABI a program needs a linker that takes a weak definition from another object (`src/own_process.cpp`, since 0.24.8).
 GNU ld 2.47 does (mingw-cross-gcc 16.2.0); 2.44 (16.1.0) does not, and reports `openkal_process_lent` as undefined.
+- **A message to every host of a link** (`KAL_DGRAM_PROP_BROADCAST`): `SO_BROADCAST` is set when a datagram endpoint is opened.
 
 ## What 0.24.11 corrects
 

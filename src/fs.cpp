@@ -1496,6 +1496,17 @@ int kal_fs_unlock(kal_file f, kal_u64 start, kal_u64 len) {
     return okw::locks::give_back(h, start, to);
 }
 
+// The names a directory holds, committed, is not offered (openkal 0.27.6, clause 7.30). This
+// system writes a directory's changes into its log when it will. `FlushFileBuffers' is
+// documented for a file and for a volume, the second for an administrator; upon a directory
+// opened to be written it succeeds, and nothing says what that promises. The rename that
+// returns when it is on the disk (MOVEFILE_WRITE_THROUGH) says nothing of a name that was
+// made. KAL_FS_PROP_DURABLE_NAMES is not claimed.
+int kal_fs_flush_dir(kal_dir d) {
+    const okw::directory h(d.h);
+    return h ? kal_err_not_supported : kal_err_invalid;
+}
+
 // How much the volume holds, in bytes.
 //
 // `available' AND NOT `total free'. This system reports the units this
