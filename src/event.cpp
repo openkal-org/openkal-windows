@@ -11,7 +11,8 @@
 // submission, replacing any earlier association (FileReplaceCompletionInformation), so a stream
 // moves between queues as its operations do. The system replaces none while a transfer upon the
 // handle is outstanding, so an operation in the other direction finds the one there is, which is
-// the same queue's. A file's transfer is performed at submission, which
+// the same queue's. A connection is given to whoever accepted it with none (`with_no_queue').
+// A file's transfer is performed at submission, which
 // a disk transfer is in every environment. A console and a pipe another program opened
 // synchronously are refused with kal_err_not_supported, and the program reads them another way
 // (clause 7.24, item 5).
@@ -234,6 +235,15 @@ bool associate(queue* q, HANDLE h) {
     return true;
 }
 
+// A CONNECTION THAT WAS ACCEPTED IS WITH NO QUEUE (0.24.13). Its instance waited for a connector in this one, and is the caller's from
+// now on, who may receive in another queue while a third context sends: the association could not be replaced then. Nothing is
+// outstanding upon it yet, so it is taken away here, and the first submission makes one. The caller holds the lock.
+void with_no_queue(queue* q, HANDLE h) {
+    okw::io_status_block io{};
+    completion_information none{ nullptr, nullptr };
+    if (okw::NtSetInformationFile(h, &io, &none, sizeof none, kFileReplaceCompletionInformation) >= 0) leave(q, h);
+}
+
 // What a transfer's status says, as the operation of the same name answers.
 kal_intptr transferred(const op& o, long status, kal_uintptr bytes) {
     if (status >= 0) return static_cast<kal_intptr>(bytes);
@@ -261,6 +271,7 @@ void message_done(queue* q, op* o, long status) {
     } else if (o->kind == op_kind::recv) {
         result = -kal_err_io;   // a message of no bytes, which openkal's are not
     } else if (o->kind == op_kind::accept) {
+        with_no_queue(q, o->h);
         kal_conn c{};
         const int e = okw_channel_accepted(kal_listener{ okw::conn_word(o->word) }, &c);
         result = -e;
