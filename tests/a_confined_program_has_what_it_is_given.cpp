@@ -779,10 +779,15 @@ struct outside_things {
         }
         kal_u64 began = kal_time_monotonic();
         started t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
-        // A directory this user may not change, and that containers do not have, cannot be given: then without the tools.
+        // A directory this user may not change, and that containers do not have, cannot be given: then without that one.
         if (t.error == kal_err_permission) {
-            std::printf("--- %s: the tools' directories cannot be given by this user (%d)\n", tag, t.error);
-            read_only = { shown, given + "\\kept" };
+            std::vector<std::string> held{ shown, given + "\\kept" };
+            for (std::size_t i = 2; i < read_only.size(); ++i) {
+                const started one = start(command_of("ends", {}), { given }, { read_only[i] }, given, flags);
+                if (one.error == kal_ok) finished(one), held.push_back(read_only[i]);
+                else std::printf("--- %s: %s cannot be given by this user (%d)\n", tag, read_only[i].c_str(), one.error);
+            }
+            read_only = std::move(held);
             began = kal_time_monotonic();
             t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
         }
