@@ -2,6 +2,12 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.13 mends
+
+**A connection that was just accepted is received from while another context sends upon it** (`src/event.cpp`). The receive was
+refused as `kal_err_again` about once in some hundred connections. An accept left the connection with the port of its own queue, and
+this system changes the port of a handle no more while a transfer upon it is outstanding. The connection is given with none now.
+
 ## What 0.24.12 adds (openkal 0.27.6)
 
 It is built over openkal 0.27.4 and 0.27.5 as well: what 0.27.6 added is declared in `src/interface.h`.
