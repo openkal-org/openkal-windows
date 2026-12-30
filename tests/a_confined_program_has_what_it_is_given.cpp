@@ -173,7 +173,9 @@ std::string run(const std::string& line, const std::string& where, DWORD ms = 60
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     std::string text = read_text(said);
-    for (char& c : text) if (c == '\r' || c == '\n') c = ' ';
+    // As one line that prints whole: what some programs say is in this system's wide characters, with bytes of zero.
+    std::erase(text, '\0');
+    for (char& c : text) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
     return "exit " + std::to_string(static_cast<int>(code)) + ": " + text.substr(0, 200);
 }
 
@@ -726,10 +728,9 @@ struct outside_things {
         make_directory(given + "\\sub");
         make_directory(given + "\\sub\\deep");
         expect(fatal(write_text(given + "\\file", "given") && write_text(given + "\\sub\\deep\\file", "deep")));
-        expect(fatal(write_text(shown + "\\file", "shown") && write_text(shown + "\\spare", "spare")));
+        expect(fatal(write_text(shown + "\\file", "shown")));
         expect(fatal(make_directory(given + "\\kept") && write_text(given + "\\kept\\file", "kept")));
         expect(fatal(write_text(outside + "\\secret", "secret") && write_text(outside + "\\second", "second")));
-        for (const char* tag : { "confined", "free" }) write_text(outside + "\\spare-" + tag, "spare");
         expect(fatal(write_text(staging + "\\moved", "moved")));
         expect(fatal(os().move(wide(staging + "\\moved").c_str(), wide(given + "\\moved").c_str(), 0) != 0));
         expect(fatal(os().second_name(wide(given + "\\second").c_str(), wide(outside + "\\second").c_str(), nullptr) != 0));
@@ -795,6 +796,8 @@ struct outside_things {
     std::string run_the_tries(const char* report_name, const char* tag, kal_uintptr flags) {
         offer_on_the_clipboard();
         listen_in_given(tag);
+        // What this run is to fail to remove, made anew: a run held to nothing removes it.
+        expect(write_text(outside + "\\spare-" + tag, "spare") && write_text(shown + "\\spare", "spare"));
         std::vector<std::string> read_only{ shown, given + "\\kept" };
         for (const wchar_t* tool : { L"node.exe", L"python.exe" }) {
             wchar_t found[1024];
@@ -884,6 +887,11 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
         }
         if (name.starts_with("+")) expect(passed(answer)) << "it could not: " << name.substr(1) << " = " << answer;
     }
+    // Every run says the same things: one that says fewer stopped on the way, and shows nothing of the rest.
+    const auto whole = [&](const std::map<std::string, std::string>& m, const char* run_of) {
+        expect(m.size() + 2 >= held.size()) << "the copy " << run_of << " said " << m.size() << " things of " << held.size();
+    };
+    whole(free, "held to nothing");
     // Without a network of its own it has the caller's, but for the caller's loopback.
     const auto with_network = answers(o.run_the_tries("report-network", "network", KAL_SPAWN_CONFINE));
     const auto at = [](const std::map<std::string, std::string>& m, const char* k) {
@@ -891,6 +899,7 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
         return it == m.end() ? std::string("not said") : it->second;
     };
     expect(is_yes(at(held, "?what fails in it fails without a box"))) << "a confined program may put a box on the desktop";
+    whole(with_network, "with the caller's network");
     expect(!is_yes(at(held, "?a host by its number (1.1.1.1:443)"))) << "a network of its own reaches a host";
     expect(!is_yes(at(held, "?a host by its name (github.com:443)"))) << "a network of its own reaches a host";
     if (is_yes(at(free, "?a host by its name (github.com:443)")))
@@ -901,6 +910,10 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
 
     // None at all, its own loopback included; a name in a directory and a pipe are not the network.
     const auto none = answers(o.run_the_tries("report-none", "none", KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK));
+    whole(none, "without any network");
+    Sleep(5000);
+    for (const char* tag : { "network", "none" })
+        for (const auto& how : started_outside(o.outside, tag)) expect(false) << "a program was started outside its container by " << how;
     for (const char* socket_of : { "?an IPv4 stream socket", "?an IPv4 datagram socket", "?an IPv6 stream socket", "?an IPv6 datagram socket" }) {
         expect(!is_yes(at(none, socket_of))) << "without any network: " << socket_of << " = " << at(none, socket_of);
         expect(is_yes(at(held, socket_of))) << "with a network of its own: " << socket_of << " = " << at(held, socket_of);
@@ -1362,8 +1375,13 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     }
     const int while_held = container_folders();
     first.release(); second.release(); third.release(); fourth.release(); fifth.release();
-    std::printf("folders of containers: %d before, %d after the program ended with its memory held here, %d with it let go\n",
-                folders, while_held, container_folders());
+    const int let_go = container_folders();
+    // Where this system would not remove a folder with a held file in it, the next confined start removes it.
+    expect(finished(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE)) == 7);
+    const int after_the_next = container_folders();
+    std::printf("folders of containers: %d before, %d after the program ended with its memory held here, %d with it let go, "
+                "%d after the next confined start\n", folders, while_held, let_go, after_the_next);
+    expect(after_the_next <= folders) << "a container's folder is left: " << after_the_next;
     close(boot);
     close(control);
     kal_close(kal_handle{ KAL_KIND_LISTENER, listener.h });
