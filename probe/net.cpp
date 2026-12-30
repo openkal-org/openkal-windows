@@ -33,6 +33,46 @@ static std::string device(const wchar_t* name, ACCESS_MASK access, HANDLE* out =
     return r >= 0 ? "opened" : "no (" + hex(r) + ")";
 }
 
+// A socket made past Winsock: the device's endpoint with the packet that says of what family and kind.
+static std::string endpoint(ULONG family, ULONG type, ULONG protocol) {
+    auto create = reinterpret_cast<open_fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile")));
+    const wchar_t name[] = L"\\Device\\Afd\\Endpoint";
+    UNICODE_STRING u{ sizeof name - 2, sizeof name - 2, const_cast<wchar_t*>(name) };
+    OBJECT_ATTRIBUTES a{};
+    InitializeObjectAttributes(&a, &u, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+    alignas(8) unsigned char ea[64]{};
+    ea[5] = 15;                                    // the name's length
+    *reinterpret_cast<USHORT*>(ea + 6) = 24;       // the value's
+    memcpy(ea + 8, "AfdOpenPacketXX", 16);
+    ULONG packet[6] = { 0, 0, family, type, protocol, 0 };
+    memcpy(ea + 24, packet, sizeof packet);
+    IO_STATUS_BLOCK s{};
+    HANDLE h = nullptr;
+    const NTSTATUS r = create(&h, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &a, &s, nullptr, 0,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, 3 /* FILE_OPEN_IF */, 0x20, ea, 24 + sizeof packet);
+    if (r >= 0) CloseHandle(h);
+    return r >= 0 ? "made" : "no (" + hex(r) + ")";
+}
+static std::string local_socket() {
+    SOCKET l = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (l == INVALID_SOCKET) return "socket no (" + std::to_string(WSAGetLastError()) + ")";
+    struct { ADDRESS_FAMILY family; char path[108]; } a{};
+    a.family = AF_UNIX;
+    char temp[MAX_PATH]{}; GetTempPathA(MAX_PATH, temp);
+    std::snprintf(a.path, sizeof a.path, "%sokw-%lu.sock", temp, GetCurrentProcessId());
+    std::string out;
+    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof a)) out = "bind no (" + std::to_string(WSAGetLastError()) + ")";
+    else if (listen(l, 1)) out = "listen no (" + std::to_string(WSAGetLastError()) + ")";
+    else {
+        SOCKET c = socket(AF_UNIX, SOCK_STREAM, 0);
+        out = connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a) ? "listens, connect no (" + std::to_string(WSAGetLastError()) + ")" : "listens and is reached";
+        closesocket(c);
+    }
+    closesocket(l);
+    DeleteFileA(a.path);
+    return out;
+}
+
 static std::string tcp(int family) {
     SOCKET l = socket(family, SOCK_STREAM, 0);
     if (l == INVALID_SOCKET) return "socket no (" + std::to_string(WSAGetLastError()) + ")";
@@ -88,12 +128,20 @@ static int inner(int argc, wchar_t** argv) {
     say("\\Device\\Afd\\Endpoint, to read and write", device(L"\\Device\\Afd\\Endpoint", SYNCHRONIZE | GENERIC_READ | GENERIC_WRITE));
     say("\\Device\\Tcp", device(L"\\Device\\Tcp", SYNCHRONIZE | GENERIC_READ));
     say("\\Device\\Nsi", device(L"\\Device\\Nsi", SYNCHRONIZE | GENERIC_READ));
+    say("past Winsock, TCP", endpoint(2, 1, 6));
+    say("past Winsock, TCP v6", endpoint(23, 1, 6));
+    say("past Winsock, UDP", endpoint(2, 2, 17));
+    say("past Winsock, a local socket", endpoint(1, 1, 0));
     WSADATA data{};
     const int started = WSAStartup(MAKEWORD(2, 2), &data);
     say("WSAStartup", std::to_string(started));
     say("TCP on 127.0.0.1", tcp(AF_INET));
     say("TCP on ::1", tcp(AF_INET6));
     say("UDP on 127.0.0.1", udp());
+    say("a local socket", local_socket());
+    say("git", run(L"git.exe init -q repo-" + std::wstring(argv[2])));
+    say("node", run(L"node.exe -e \"process.exit(7)\""));
+    say("python, by its path", run(L"cmd.exe /c C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\python.exe -c \"print(1)\""));
     say("cmd", run(L"cmd.exe /c exit 7"));
     say("cmd that writes a file", run(L"cmd.exe /c echo x> made-" + std::wstring(argv[2])));
     say("powershell", run(L"powershell.exe -NoProfile -Command \"exit 7\""));
@@ -181,6 +229,13 @@ static void start(PSID sid, const wchar_t* self, const how& h) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc > 2 && std::wstring(argv[1]) == L"inner") return inner(argc, argv);
+    {
+        WSADATA data{};
+        WSAStartup(MAKEWORD(2, 2), &data);
+        say("held to nothing: past Winsock, TCP", endpoint(2, 1, 6));
+        say("held to nothing: past Winsock, UDP", endpoint(2, 2, 17));
+        say("held to nothing: a local socket", local_socket());
+    }
     // The device's own list.
     HANDLE afd = nullptr;
     say("\\Device\\Afd for its list", device(L"\\Device\\Afd\\probe", READ_CONTROL, &afd));
@@ -208,9 +263,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const how& h : { how{ L"container", false, {}, 0 },
                           how{ L"less", true, {}, 0 },
                           how{ L"less+registry", true, { L"registryRead" }, 0 },
-                          how{ L"less+registry+com", true, { L"registryRead", L"lpacCom" }, 0 },
-                          how{ L"restricted", false, {}, 1 },
-                          how{ L"restricted+rc", false, {}, 2 } })
+                          how{ L"less+registry+instr", true, { L"registryRead", L"lpacCom", L"lpacInstrumentation", L"lpacAppExperience" }, 0 } })
         start(sid, self, h);
     DeleteAppContainerProfile(name);
     return 0;
