@@ -915,8 +915,22 @@ struct environment {
         return true;
     }
 
+    // A START IN A CONTAINER IS REFUSED WHERE ITS NAMED VALUES LACK LOCALAPPDATA, which this system rewrites to the
+    // start's own folder there, TEMP and TMP with it. A caller that states its program's values states none of these,
+    // so those it leaves out are taken from this program's (0.24.14): what the started program reads is its own folder.
+    static constexpr const char* kSystemNames[3] = { "LOCALAPPDATA", "TEMP", "TMP" };
+    static bool wanted(const wchar_t* entry, okw_uptr n, const char** envp, const kal_uintptr* lens, kal_uintptr envc) {
+        for (const char* name : kSystemNames) {
+            if (!named(entry, n, name)) continue;
+            for (kal_uintptr i = 0; i < envc; ++i)
+                if (named(envp[i], lens[i], name)) return false;
+            return true;
+        }
+        return false;
+    }
+
     int build(const char** envp, const kal_uintptr* lens, kal_uintptr envc, const granting* g,
-              const char* resources) {
+              const char* resources, bool contained) {
         // This start's own, first, as text of the caller's encoding.
         okw_uptr need = 64;
         if (g) {
@@ -950,10 +964,10 @@ struct environment {
 
         // The rest, measured: no unit of this system's encoding is made of
         // fewer than one byte of the caller's.
-        wchar_t* own = envc == 0 ? GetEnvironmentStringsW() : nullptr;
+        wchar_t* own = envc == 0 || contained ? GetEnvironmentStringsW() : nullptr;
         okw_uptr total = extra_len + 2;
         if (envc > 0) for (kal_uintptr i = 0; i < envc; ++i) total += lens[i] + 1;
-        else if (own) { const wchar_t* p = own; while (*p) { while (*p) { ++p; ++total; } ++p; ++total; } }
+        if (own) { const wchar_t* p = own; while (*p) { while (*p) { ++p; ++total; } ++p; ++total; } }
         cap = total;
         w = static_cast<wchar_t*>(kal_alloc(cap * sizeof(wchar_t), alignof(wchar_t)));
         if (!w) { if (own) FreeEnvironmentStringsW(own); return kal_err_no_memory; }
@@ -961,6 +975,13 @@ struct environment {
         if (envc > 0) {
             for (kal_uintptr i = 0; i < envc && ok; ++i)
                 if (!conveyed_here(envp[i], lens[i], resources != nullptr)) ok = put_utf8(envp[i], lens[i]);
+            for (const wchar_t* p = own; p && *p;) {
+                okw_uptr n = 0;
+                while (p[n]) ++n;
+                if (wanted(p, n, envp, lens, envc)) { for (okw_uptr k = 0; k <= n; ++k) w[at++] = p[k]; }
+                p += n + 1;
+            }
+            if (own) FreeEnvironmentStringsW(own);
         } else if (own) {
             for (const wchar_t* p = own; *p;) {
                 okw_uptr n = 0;
@@ -1302,9 +1323,9 @@ int kal_process_spawn(const kal_spawn* how,
         environment block;
         if (grants || resources != nullptr) {
             failed = given.make(conveyed, conveyed_count, window);
-            if (failed == kal_ok) failed = block.build(envp, envp_lens, envc, grants ? &given : nullptr, resources);
+            if (failed == kal_ok) failed = block.build(envp, envp_lens, envc, grants ? &given : nullptr, resources, confined);
         } else if (envc > 0) {
-            failed = block.build(envp, envp_lens, envc, nullptr, nullptr);
+            failed = block.build(envp, envp_lens, envc, nullptr, nullptr, confined);
         }
 
         // ONLY THE HANDLES `window' NAMED ARE ASKED TO CROSS. Without an
