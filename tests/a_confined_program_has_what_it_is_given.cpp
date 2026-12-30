@@ -1291,6 +1291,21 @@ int container_folders() {
     return n;
 }
 
+// What stands in the folders of containers that are left, for whoever reads a failure.
+std::string left_in_folders() {
+    std::error_code e;
+    std::string out;
+    for (std::filesystem::directory_iterator it(variable("LOCALAPPDATA") + "\\Packages", e), end; !e && it != end; it.increment(e)) {
+        if (!it->path().filename().string().starts_with("openkal.")) continue;
+        out += "\n  " + it->path().filename().string() + ":";
+        std::error_code within;
+        for (std::filesystem::recursive_directory_iterator in(it->path(), within), done; !within && in != done; in.increment(within))
+            out += " " + in->path().lexically_relative(it->path()).string();
+        if (within) out += " (" + within.message() + ")";
+    }
+    return out;
+}
+
 }  // namespace
 
 UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_boundary", [] {
@@ -1386,6 +1401,12 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     const int after_the_next = container_folders();
     std::printf("folders of containers: %d before, %d after the program ended with its memory held here, %d with it let go, "
                 "%d after the next confined start\n", folders, while_held, let_go, after_the_next);
+    if (after_the_next > folders) {
+        std::printf("left after the next start:%s\n", left_in_folders().c_str());
+        Sleep(3000);
+        expect(finished(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE)) == 7);
+        std::printf("left after one more, three seconds later: %d%s\n", container_folders(), left_in_folders().c_str());
+    }
     expect(after_the_next <= folders) << "a container's folder is left: " << after_the_next;
     close(boot);
     close(control);
