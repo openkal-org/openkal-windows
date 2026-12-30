@@ -1,0 +1,75 @@
+// A started program held in an AppContainer of its own (openkal 0.27.8, clauses 7.27 and 7.28). See confine.cpp for
+// what it is given and how, and docs/design.md for what was measured.
+#pragma once
+#include "win.h"
+#include <openkal/types.h>
+#include <openkal/process.h>
+
+namespace okw::confine {
+
+// Whether this program is itself in a container: it then makes its pipes where a container may (channel.cpp), and
+// holds nothing it starts in one of its own, since a program it starts is in its container already.
+bool inside_a_container();
+
+// Whether this program can hold one that it starts.
+bool available();
+
+// What one start is given: taken back by `~held' unless the program was handed over.
+struct start;
+class held {
+public:
+    held() = default;
+    held(const held&) = delete;
+    held& operator=(const held&) = delete;
+    ~held();
+
+    // Before the program is made. `image' and `work' are the program's file and the directory it runs in, as they are
+    // given to CreateProcessW; `grants' the directories it has, with their rights. Returns a kal_err value; on any
+    // other than kal_ok nothing is left changed.
+    int prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, bool own_network);
+
+    // What UpdateProcThreadAttribute takes for PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES.
+    void* capabilities();
+    unsigned long long capabilities_size();
+
+    // The program, made suspended, put into the unit this start is watched by. Called after the caller's unit, which
+    // that one is then within. Returns a kal_err value.
+    int enter(HANDLE process);
+
+    // The program runs: what it was given is taken back when its unit has ended.
+    void release();
+
+private:
+    start* s_ = nullptr;
+};
+
+// A program that was waited for: what its start was given is taken back now where nothing of its unit runs.
+void ended(HANDLE process);
+
+// The name of the container `process' is in, as its identifier is written ("S-1-15-2-..."); false where it is in none.
+bool container_of(HANDLE process, wchar_t (&sid)[192]);
+
+// The access list a rendezvous pipe is made with, so that a program this user holds in a container reaches it
+// (openkal 0.27.4, clause 7.28: a connection at a name in a directory it was given). Null attributes where this
+// program is itself in a container, or the list cannot be made: the system's own list is then the pipe's.
+class rendezvous_security {
+public:
+    rendezvous_security();
+    SECURITY_ATTRIBUTES* attributes() { return ok_ ? &sa_ : nullptr; }
+
+private:
+    SECURITY_ATTRIBUTES sa_{};
+    alignas(8) unsigned char sd_[512]{};
+    bool ok_ = false;
+};
+
+}  // namespace okw::confine
+
+namespace okw {
+
+// GetFinalPathNameByHandleW(h, out, cap, 0), answered also in a container that may not ask the mount manager which
+// drive a volume is (measured: Windows Server 2022 and 2025 refuse it): the path on the volume is then tried beneath
+// each drive letter until one opens the same object.
+okw_uptr final_dos_name(void* h, wchar_t* out, okw_uptr cap);
+
+}  // namespace okw

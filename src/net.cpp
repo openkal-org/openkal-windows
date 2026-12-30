@@ -4,6 +4,7 @@
 #include "lent.h"
 #include "names.h"
 #include "rights.h"
+#include "confine.h"
 #include <openkal/conn.h>
 #include <openkal/memory.h>
 #include <openkal/time.h>
@@ -140,7 +141,7 @@ private:
         for (kal_uintptr i = 0; i < name_len; ++i) if (name[i] == '/' || name[i] == '\\') return kal_err_invalid;
         if ((kal_fs_props(base) & KAL_FS_PROP_LOCAL_ENDPOINT) == 0) return kal_err_not_supported;
         wchar_t wide[okw::kMaxName];
-        DWORD n = GetFinalPathNameByHandleW(dir, wide, okw::kMaxName, 0);
+        DWORD n = static_cast<DWORD>(okw::final_dos_name(dir, wide, okw::kMaxName));
         if (n == 0 || n >= okw::kMaxName) return okw::translate_win32(GetLastError());
         const wchar_t* w = wide;
         if (n >= 4 && w[0] == L'\\' && w[1] == L'\\' && w[2] == L'?' && w[3] == L'\\') { w += 4; n -= 4; }

@@ -43,6 +43,7 @@
 #include "handle.h"
 #include "rights.h"
 #include "lent.h"
+#include "confine.h"
 #include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -201,11 +202,13 @@ kal_uintptr take(kal_u32 word, HANDLE h) {
     return word_of(KAL_KIND_DIR, own);
 }
 
-// "\\.\pipe\openkal-channel-<process>-<count>", unique while this program runs.
+// "\\.\pipe\openkal-channel-<process>-<count>", unique while this program runs; in a container, where a pipe has a
+// name only among its container's, "\\.\pipe\LOCAL\...".
 void pipe_name(wchar_t* out) {
     static long counter = 0;
     const unsigned long n = static_cast<unsigned long>(okw::atomic::increment(&counter));
-    const wchar_t prefix[] = L"\\\\.\\pipe\\openkal-channel-";
+    const wchar_t* const prefix = okw::confine::inside_a_container() ? L"\\\\.\\pipe\\LOCAL\\openkal-channel-"
+                                                                       : L"\\\\.\\pipe\\openkal-channel-";
     int at = 0;
     for (const wchar_t* p = prefix; *p; ++p) out[at++] = *p;
     auto put = [&](unsigned long v) {
@@ -434,15 +437,16 @@ namespace {
 
 constexpr kal_uintptr kKeyLength = 32;   // the pipe's name after its prefix: 16 random bytes, in hex
 constexpr wchar_t kRendezvous[] = L"\\\\.\\pipe\\openkal-rendezvous-";
+constexpr wchar_t kContainedRendezvous[] = L"\\\\.\\pipe\\LOCAL\\openkal-rendezvous-";   // among a container's own
 
 struct listener_state {
     wchar_t name[96];
     HANDLE waiting;
 };
 
-void rendezvous_name(const char* key, wchar_t* out) {
+void rendezvous_name(const char* key, wchar_t* out, bool contained) {
     int at = 0;
-    for (const wchar_t* p = kRendezvous; *p; ++p) out[at++] = *p;
+    for (const wchar_t* p = contained ? kContainedRendezvous : kRendezvous; *p; ++p) out[at++] = *p;
     for (kal_uintptr i = 0; i < kKeyLength; ++i) out[at++] = static_cast<wchar_t>(key[i]);
     out[at] = 0;
 }
@@ -456,10 +460,12 @@ bool hex_key(const char* key, kal_uintptr n) {
     return true;
 }
 
+// A program this user holds in a container reaches it too, where it can read the name (0.24.14, confine.cpp).
 HANDLE instance(const wchar_t* name, bool first) {
+    okw::confine::rendezvous_security who;
     return CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED_ | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0u),
                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
-                            PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, nullptr);
+                            PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, who.attributes());
 }
 
 }  // namespace
@@ -479,7 +485,7 @@ int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_l
     }
     auto* l = static_cast<listener_state*>(kal_alloc(sizeof(listener_state), alignof(listener_state)));
     if (l == nullptr) return kal_err_no_memory;
-    rendezvous_name(key, l->name);
+    rendezvous_name(key, l->name, okw::confine::inside_a_container());
     l->waiting = instance(l->name, true);
     if (l->waiting == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
@@ -560,7 +566,13 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
     okw_fs_close_file(f);
     if (n < 0 || !hex_key(key, static_cast<kal_uintptr>(n))) return kal_err_not_found;   // not a channel's name
     wchar_t pipe[96];
-    rendezvous_name(key, pipe);
+    rendezvous_name(key, pipe, false);
+    // In a container, a listener of the same container first; where there is none, one outside.
+    if (okw::confine::inside_a_container()) {
+        wchar_t own[96];
+        rendezvous_name(key, own, true);
+        if (WaitNamedPipeW(own, 1) || GetLastError() != ERROR_FILE_NOT_FOUND) rendezvous_name(key, pipe, true);
+    }
     const kal_u64 began = ns == 0 ? 0 : kal_time_monotonic();
     for (;;) {
         HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);

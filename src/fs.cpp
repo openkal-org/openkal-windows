@@ -7,6 +7,7 @@
 #include "lent.h"
 #include "locks.h"
 #include "names.h"
+#include "confine.h"
 #include <openkal/env.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -2192,7 +2193,7 @@ namespace {
 // The directory's own name, as this system resolves it, without the prefix
 // that marks a name the system must not parse (`\\?\').
 okw_uptr final_name(void* h, wchar_t* out, okw_uptr cap) {
-    const DWORD n = GetFinalPathNameByHandleW(h, out, static_cast<DWORD>(cap), 0);
+    const okw_uptr n = okw::final_dos_name(h, out, cap);
     if (n == 0 || n >= cap) return 0;
     okw_uptr skip = (n >= 4 && out[0] == L'\\' && out[1] == L'\\' && out[2] == L'?' && out[3] == L'\\') ? 4 : 0;
     if (skip && n >= 8 && out[4] == L'U' && out[5] == L'N' && out[6] == L'C' && out[7] == L'\\') {

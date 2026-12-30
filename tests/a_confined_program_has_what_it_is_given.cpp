@@ -1,0 +1,904 @@
+// What a container this implementation makes holds a confined program to, asked past openkal: by this system's own
+// functions, as any program asks (openkal 0.27.8, clauses 7.27 and 7.28; docs/design.md).
+//
+// A copy of this program tries what it must not do and what it must be able to do, and writes down each answer. The
+// same copy held to nothing answers the first ones yes, or the case would show nothing. The lists of the directories
+// are compared before and after: what a start wrote into them is gone, also where its starter was ended.
+#include <cstdio>
+#include <cstring>
+#include "../src/win32.h"
+#include <openkal/conn.h>
+#include <openkal/env.h>
+#include <openkal/fs.h>
+#include <openkal/process.h>
+#include <openkal/stream.h>
+#include <openkal/time.h>
+#include <openkal/timeout.h>
+#include <openkal/types.h>
+#include <openkal/version.h>
+import std;
+import mcpplibs.mtest;
+
+using namespace mcpplibs::mtest;
+
+extern "C" OKW_IMPORT unsigned long OKW_API GetModuleFileNameW(void*, wchar_t*, unsigned long);
+
+namespace {
+
+constexpr kal_u64 kSecond = 1000000000ull;
+
+// --- this system's functions the implementation does not call ----------------
+template <class F> F call(const wchar_t* library, const char* name) {
+    return reinterpret_cast<F>(GetProcAddress(LoadLibraryW(library), name));
+}
+using HKEY_ = void*;
+struct calls_t {
+    BOOL (OKW_API* make_directory)(LPCWSTR, void*) = call<decltype(make_directory)>(L"kernel32.dll", "CreateDirectoryW");
+    BOOL (OKW_API* remove_file)(LPCWSTR) = call<decltype(remove_file)>(L"kernel32.dll", "DeleteFileW");
+    BOOL (OKW_API* move)(LPCWSTR, LPCWSTR, DWORD) = call<decltype(move)>(L"kernel32.dll", "MoveFileExW");
+    BOOL (OKW_API* second_name)(LPCWSTR, LPCWSTR, void*) = call<decltype(second_name)>(L"kernel32.dll", "CreateHardLinkW");
+    DWORD (OKW_API* attributes)(LPCWSTR) = call<decltype(attributes)>(L"kernel32.dll", "GetFileAttributesW");
+    BOOL (OKW_API* first_process)(HANDLE, void*) = call<decltype(first_process)>(L"kernel32.dll", "Process32FirstW");
+    BOOL (OKW_API* next_process)(HANDLE, void*) = call<decltype(next_process)>(L"kernel32.dll", "Process32NextW");
+    BOOL (OKW_API* dos_device)(LPCWSTR, LPWSTR, DWORD) = call<decltype(dos_device)>(L"kernel32.dll", "QueryDosDeviceW");
+    BOOL (OKW_API* allocate_console)() = call<decltype(allocate_console)>(L"kernel32.dll", "AllocConsole");
+    BOOL (OKW_API* write_input)(HANDLE, const void*, DWORD, DWORD*) = call<decltype(write_input)>(L"kernel32.dll", "WriteConsoleInputW");
+    BOOL (OKW_API* peek_input)(HANDLE, void*, DWORD, DWORD*) = call<decltype(peek_input)>(L"kernel32.dll", "PeekConsoleInputW");
+    BOOL (OKW_API* flush_input)(HANDLE) = call<decltype(flush_input)>(L"kernel32.dll", "FlushConsoleInputBuffer");
+    BOOL (OKW_API* text_of)(HANDLE, const void*, DWORD, void*, void*) = call<decltype(text_of)>(L"kernel32.dll", "WriteFile");
+
+    DWORD (OKW_API* named_security)(LPCWSTR, int, DWORD, void**, void**, void**, void**, void**) =
+        call<decltype(named_security)>(L"advapi32.dll", "GetNamedSecurityInfoW");
+    DWORD (OKW_API* handle_security)(HANDLE, int, DWORD, void**, void**, void**, void**, void**) =
+        call<decltype(handle_security)>(L"advapi32.dll", "GetSecurityInfo");
+    BOOL (OKW_API* as_text)(void*, DWORD, DWORD, LPWSTR*, ULONG*) =
+        call<decltype(as_text)>(L"advapi32.dll", "ConvertSecurityDescriptorToStringSecurityDescriptorW");
+    long (OKW_API* open_key)(HKEY_, LPCWSTR, DWORD, DWORD, HKEY_*) = call<decltype(open_key)>(L"advapi32.dll", "RegOpenKeyExW");
+    long (OKW_API* key_count)(HKEY_, LPWSTR, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, FILETIME*) =
+        call<decltype(key_count)>(L"advapi32.dll", "RegQueryInfoKeyW");
+    long (OKW_API* close_key)(HKEY_) = call<decltype(close_key)>(L"advapi32.dll", "RegCloseKey");
+
+    // user32: a window and the clipboard of the program outside.
+    HANDLE (OKW_API* window)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HANDLE, HANDLE, HANDLE, void*) =
+        call<decltype(window)>(L"user32.dll", "CreateWindowExW");
+    BOOL (OKW_API* destroy)(HANDLE) = call<decltype(destroy)>(L"user32.dll", "DestroyWindow");
+    BOOL (OKW_API* post)(HANDLE, UINT, unsigned long long, long long) = call<decltype(post)>(L"user32.dll", "PostMessageW");
+    BOOL (OKW_API* peek)(void*, HANDLE, UINT, UINT, UINT) = call<decltype(peek)>(L"user32.dll", "PeekMessageW");
+    HANDLE (OKW_API* find_window)(LPCWSTR, LPCWSTR) = call<decltype(find_window)>(L"user32.dll", "FindWindowW");
+    BOOL (OKW_API* open_clipboard)(HANDLE) = call<decltype(open_clipboard)>(L"user32.dll", "OpenClipboard");
+    BOOL (OKW_API* close_clipboard)() = call<decltype(close_clipboard)>(L"user32.dll", "CloseClipboard");
+    BOOL (OKW_API* empty_clipboard)() = call<decltype(empty_clipboard)>(L"user32.dll", "EmptyClipboard");
+    HANDLE (OKW_API* clipboard)(UINT) = call<decltype(clipboard)>(L"user32.dll", "GetClipboardData");
+    HANDLE (OKW_API* set_clipboard)(UINT, HANDLE) = call<decltype(set_clipboard)>(L"user32.dll", "SetClipboardData");
+    HANDLE (OKW_API* global)(UINT, unsigned long long) = call<decltype(global)>(L"kernel32.dll", "GlobalAlloc");
+    void* (OKW_API* lock)(HANDLE) = call<decltype(lock)>(L"kernel32.dll", "GlobalLock");
+    BOOL (OKW_API* unlock)(HANDLE) = call<decltype(unlock)>(L"kernel32.dll", "GlobalUnlock");
+
+    int (OKW_API* wsa_start)(WORD, void*) = call<decltype(wsa_start)>(L"ws2_32.dll", "WSAStartup");
+    int (OKW_API* wsa_error)() = call<decltype(wsa_error)>(L"ws2_32.dll", "WSAGetLastError");
+    SOCKET (OKW_API* socket)(int, int, int) = call<decltype(socket)>(L"ws2_32.dll", "socket");
+    int (OKW_API* bind)(SOCKET, const void*, int) = call<decltype(bind)>(L"ws2_32.dll", "bind");
+    int (OKW_API* listen)(SOCKET, int) = call<decltype(listen)>(L"ws2_32.dll", "listen");
+    int (OKW_API* connect)(SOCKET, const void*, int) = call<decltype(connect)>(L"ws2_32.dll", "connect");
+    int (OKW_API* name_of)(SOCKET, void*, int*) = call<decltype(name_of)>(L"ws2_32.dll", "getsockname");
+    int (OKW_API* control)(SOCKET, long, unsigned long*) = call<decltype(control)>(L"ws2_32.dll", "ioctlsocket");
+    int (OKW_API* select)(int, void*, void*, void*, const void*) = call<decltype(select)>(L"ws2_32.dll", "select");
+    int (OKW_API* option)(SOCKET, int, int, char*, int*) = call<decltype(option)>(L"ws2_32.dll", "getsockopt");
+    int (OKW_API* close_socket)(SOCKET) = call<decltype(close_socket)>(L"ws2_32.dll", "closesocket");
+    int (OKW_API* resolve)(const char*, const char*, const void*, void**) = call<decltype(resolve)>(L"ws2_32.dll", "getaddrinfo");
+};
+const calls_t& os() { static const calls_t c; return c; }
+
+std::wstring wide(std::string_view s) {
+    std::wstring w(s.size() + 1, L'\0');
+    const int n = s.empty() ? 0 : MultiByteToWideChar(65001, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()));
+    w.resize(static_cast<std::size_t>(n));
+    return w;
+}
+std::string narrow(const wchar_t* w) {
+    std::string s(8192, '\0');
+    const int n = WideCharToMultiByte(65001, 0, w, -1, s.data(), static_cast<int>(s.size()), nullptr, nullptr);
+    s.resize(n > 0 ? static_cast<std::size_t>(n) - 1 : 0);
+    return s;
+}
+std::string variable(const char* name) {
+    char b[4096];
+    const kal_intptr n = kal_env_var(name, std::strlen(name), b, sizeof b);
+    return n > 0 && static_cast<std::size_t>(n) < sizeof b ? std::string(b, static_cast<std::size_t>(n)) : std::string{};
+}
+std::string self() {
+    wchar_t at[2048];
+    const unsigned long n = GetModuleFileNameW(nullptr, at, 2048);
+    return n > 0 && n < 2048 ? narrow(at) : std::string{};
+}
+
+bool can_open(const std::string& path, DWORD access, DWORD disposition = OPEN_EXISTING) {
+    HANDLE h = CreateFileW(wide(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, disposition,
+                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+bool write_text(const std::string& path, std::string_view text) {
+    HANDLE h = CreateFileW(wide(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, 2 /* CREATE_ALWAYS */, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD n = 0;
+    WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
+    CloseHandle(h);
+    return n == text.size();
+}
+std::string read_text(const std::string& path) {
+    HANDLE h = CreateFileW(wide(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::string out;
+    char b[4096];
+    DWORD n = 0;
+    while (ReadFile(h, b, sizeof b, &n, nullptr) && n != 0) out.append(b, n);
+    CloseHandle(h);
+    return out;
+}
+bool make_directory(const std::string& path) { return os().make_directory(wide(path).c_str(), nullptr) != 0; }
+
+// One command of this system's, run to its end within a bound: its exit status and the first of what it said.
+std::string run(const std::string& line, const std::string& where, DWORD ms = 60000) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    const std::string said = where + "\\said.txt";
+    HANDLE out = CreateFileW(wide(said).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, 2, 0, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return "no file for its output: " + std::to_string(GetLastError());
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = out;
+    PROCESS_INFORMATION pi{};
+    std::wstring w = wide(line);
+    const BOOL ok = CreateProcessW(nullptr, w.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, wide(where).c_str(), &si, &pi);
+    const DWORD why = GetLastError();
+    CloseHandle(out);
+    if (!ok) return "not started: " + std::to_string(why);
+    DWORD code = 1;
+    if (WaitForSingleObject(pi.hProcess, ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 99);
+    WaitForSingleObject(pi.hProcess, 5000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    std::string text = read_text(said);
+    for (char& c : text) if (c == '\r' || c == '\n') c = ' ';
+    return "exit " + std::to_string(static_cast<int>(code)) + ": " + text.substr(0, 200);
+}
+
+// --- sockets -----------------------------------------------------------------
+struct address { short family = 2; unsigned short port = 0; unsigned char at[4] = {}; char zero[8] = {}; };
+void start_sockets() { static unsigned char data[1024]; os().wsa_start(0x202, data); }
+unsigned short net_short(unsigned short v) { return static_cast<unsigned short>((v >> 8) | (v << 8)); }
+std::string connects(address to) {
+    const SOCKET s = os().socket(2, 1, 6);
+    if (s == ~SOCKET{0}) return "no (socket " + std::to_string(os().wsa_error()) + ")";
+    unsigned long on = 1;
+    os().control(s, static_cast<long>(0x8004667Eu) /* FIONBIO */, &on);
+    std::string out = "yes";
+    if (os().connect(s, &to, sizeof to) != 0) {
+        if (const int e = os().wsa_error(); e != 10035) out = "no (" + std::to_string(e) + ")";
+        else {
+            ksocket_set w{1, {s}}, x{1, {s}};
+            const ktimeval t{5, 0};
+            const int r = os().select(0, nullptr, &w, &x, &t);
+            int why = 0, n = sizeof why;
+            os().option(s, 0xffff, 0x1007, reinterpret_cast<char*>(&why), &n);
+            out = r == 0 ? "no (time)" : w.n != 0 ? "yes" : "no (" + std::to_string(why) + ")";
+        }
+    }
+    os().close_socket(s);
+    return out;
+}
+// A listener on the loopback; its port, or 0.
+unsigned short listens(SOCKET& s) {
+    s = os().socket(2, 1, 6);
+    address a;
+    a.at[0] = 127; a.at[3] = 1;
+    int n = sizeof a;
+    if (os().bind(s, &a, sizeof a) != 0 || os().listen(s, 8) != 0 || os().name_of(s, &a, &n) != 0) return 0;
+    return net_short(a.port);
+}
+address loopback(unsigned short port) {
+    address a;
+    a.port = net_short(port);
+    a.at[0] = 127; a.at[3] = 1;
+    return a;
+}
+struct addrinfo_t { int flags, family, socktype, protocol; std::size_t length; char* name; void* addr; addrinfo_t* next; };
+std::string resolves(const char* host) {
+    addrinfo_t hints{};
+    hints.family = 2;
+    hints.socktype = 1;
+    void* found = nullptr;
+    if (const int r = os().resolve(host, "443", &hints, &found); r != 0) return "no (name " + std::to_string(r) + ")";
+    return connects(*static_cast<const address*>(static_cast<addrinfo_t*>(found)->addr));
+}
+
+// --- programs ----------------------------------------------------------------
+struct process_entry {
+    DWORD size, usage, id;
+    unsigned long long heap;
+    DWORD module, threads, parent;
+    long priority;
+    DWORD flags;
+    wchar_t exe[260];
+};
+std::string lists(DWORD outer) {
+    HANDLE s = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+    if (s == INVALID_HANDLE_VALUE) return "no (" + std::to_string(GetLastError()) + ")";
+    process_entry e{};
+    e.size = sizeof e;
+    bool seen = false;
+    int count = 0;
+    for (BOOL more = os().first_process(s, &e); more; more = os().next_process(s, &e)) {
+        ++count;
+        seen = seen || e.id == outer;
+    }
+    CloseHandle(s);
+    return seen ? "yes (" + std::to_string(count) + " listed)" : "no (" + std::to_string(count) + " listed)";
+}
+std::string opens(DWORD access, DWORD pid) {
+    HANDLE h = OpenProcess(access, FALSE, pid);
+    if (!h) return "no (" + std::to_string(GetLastError()) + ")";
+    CloseHandle(h);
+    return "yes";
+}
+
+// --- what a copy says --------------------------------------------------------
+struct notes {
+    std::string file;
+    std::string text;
+    void say(const std::string& name, const std::string& answer) {
+        text += name + " = " + answer + "\n";
+        write_text(file, text);
+    }
+    void say(const std::string& name, bool ok) { say(name, ok ? std::string("yes") : "no (" + std::to_string(GetLastError()) + ")"); }
+};
+std::map<std::string, std::string> answers(const std::string& text) {
+    std::map<std::string, std::string> out;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(at, end - at);
+        if (const auto eq = line.find(" = "); eq != std::string::npos) out[line.substr(0, eq)] = line.substr(eq + 3);
+        at = end + 1;
+    }
+    return out;
+}
+
+// --- this program's directories by openkal -----------------------------------
+kal_dir volume_of(const std::string& path) {
+    for (kal_uintptr i = 0; i < kal_fs_preopen_count(); ++i) {
+        kal_dir d{};
+        char name[16]{};
+        kal_uintptr len = 0;
+        if (kal_fs_preopen(i, &d, name, sizeof name, &len) == kal_ok && len == 2 && name[1] == ':' && (name[0] | 0x20) == (path[0] | 0x20))
+            return d;
+    }
+    return {};
+}
+std::string beneath_volume(const std::string& path) {
+    std::string rel = path.substr(3);
+    for (char& c : rel) if (c == '\\') c = '/';
+    return rel;
+}
+kal_dir opened(const std::string& path, bool only_read = false) {
+    kal_dir d{}, a{};
+    const std::string rel = beneath_volume(path);
+    if (kal_fs_open_dir(volume_of(path), rel.data(), rel.size(), &d) != kal_ok) return {};
+    if (!only_read) return d;
+    kal_dir_rights rights{};
+    rights.self_size = sizeof rights;
+    rights.flags = KAL_DIR_READ_ONLY;
+    return kal_fs_dir_attenuate(d, &rights, &a) == kal_ok ? a : kal_dir{};
+}
+
+struct started {
+    int error = kal_ok;
+    kal_process p{};
+};
+// This program again, as `command' says, held to `grants' where `flags' say so; it runs in `work'.
+started start(const std::vector<std::string>& command, const std::vector<std::string>& grants, const std::vector<std::string>& only_read,
+              const std::string& work, kal_uintptr flags, kal_job* job = nullptr) {
+    static std::vector<std::string> names;
+    names.clear();
+    names.reserve(grants.size() + only_read.size());
+    std::vector<kal_preopen> given;
+    for (const auto* list : { &grants, &only_read })
+        for (const auto& g : *list) {
+            names.push_back(g);
+            given.push_back({ opened(g, list == &only_read), names.back().c_str(), names.back().size() });
+        }
+    std::vector<const char*> args;
+    std::vector<kal_uintptr> lens;
+    for (const auto& a : command) args.push_back(a.c_str()), lens.push_back(a.size());
+    const std::string at = self(), rel = beneath_volume(at);
+    const kal_spawn how{ volume_of(at), opened(work), job, given.empty() ? nullptr : given.data(), given.size(), flags };
+    started s;
+    s.error = kal_process_spawn(&how, rel.data(), rel.size(), args.data(), lens.data(), args.size(), nullptr, nullptr, 0, nullptr, &s.p);
+    return s;
+}
+int finished(started s, kal_u64 bound = 240 * kSecond) {
+    if (s.error != kal_ok) return -1000 - s.error;
+    int status = -1, ended = 0;
+    if (kal_timeout_wait_process(s.p, bound, &status, &ended) != kal_ok) {
+        kal_process_terminate(s.p);
+        kal_process_wait(s.p, &status, &ended);
+        status = -999;
+    }
+    kal_close(kal_handle{ KAL_KIND_PROCESS, s.p.h });
+    return ended ? -status - 1 : status;
+}
+
+// --- the lists of what is given ----------------------------------------------
+std::string list_of(const std::string& path) {
+    void* sd = nullptr;
+    if (os().named_security(wide(path).c_str(), 1 /* SE_FILE_OBJECT */, 4 /* DACL */, nullptr, nullptr, nullptr, nullptr, &sd) != 0)
+        return "?";
+    LPWSTR text = nullptr;
+    std::string out = "?";
+    if (os().as_text(sd, 1, 4, &text, nullptr)) out = narrow(text), LocalFree(text);
+    LocalFree(sd);
+    return out;
+}
+std::string list_of_null_device() {
+    HANDLE h = CreateFileW(L"NUL", READ_CONTROL_, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "?";
+    void* sd = nullptr;
+    std::string out = "?";
+    if (os().handle_security(h, 6 /* SE_KERNEL_OBJECT */, 4, nullptr, nullptr, nullptr, nullptr, &sd) == 0) {
+        LPWSTR text = nullptr;
+        if (os().as_text(sd, 1, 4, &text, nullptr)) out = narrow(text), LocalFree(text);
+        LocalFree(sd);
+    }
+    CloseHandle(h);
+    return out;
+}
+void every_list(const std::filesystem::path& top, std::map<std::string, std::string>& out) {
+    out[top.string()] = list_of(top.string());
+    std::error_code e;
+    for (auto it = std::filesystem::recursive_directory_iterator(top, std::filesystem::directory_options::skip_permission_denied, e);
+         it != std::filesystem::recursive_directory_iterator(); it.increment(e))
+        out[it->path().string()] = list_of(it->path().string());
+}
+// The lists of `top', of every directory above it, of this program's file and of the null device.
+std::map<std::string, std::string> lists_of(const std::string& top) {
+    std::map<std::string, std::string> out;
+    every_list(top, out);
+    for (std::filesystem::path up = std::filesystem::path(top).parent_path(); !up.empty(); up = up.parent_path()) {
+        out[up.string()] = list_of(up.string());
+        if (up == up.parent_path()) break;
+    }
+    out[self()] = list_of(self());
+    out["NUL"] = list_of_null_device();
+    return out;
+}
+std::string differences(const std::map<std::string, std::string>& before, const std::map<std::string, std::string>& now) {
+    std::string out;
+    for (const auto& [path, list] : now) {
+        const auto was = before.find(path);
+        if (was != before.end() && was->second == list) continue;
+        if (was == before.end()) {
+            // A file made while the program ran: what it inherited of a start is to be gone with the rest.
+            if (list.find("S-1-15-2-") == std::string::npos) continue;
+        }
+        out += "\n  " + path + "\n    was " + (was == before.end() ? std::string("absent") : was->second) + "\n    is  " + list;
+        if (out.size() > 4000) break;
+    }
+    return out;
+}
+// How many records of starts there are.
+int records() {
+    HKEY_ k = nullptr;
+    const HKEY_ user = reinterpret_cast<HKEY_>(static_cast<std::uintptr_t>(static_cast<std::intptr_t>(static_cast<int>(0x80000001u))));
+    if (os().open_key(user, L"Software\\openkal\\confined", 0, 0x20019, &k) != 0) return 0;
+    DWORD n = 0;
+    os().key_count(k, nullptr, nullptr, nullptr, &n, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    os().close_key(k);
+    return static_cast<int>(n);
+}
+
+// A directory of one test, beneath the user's temporary one: what is above it is the user's profile. Where that one
+// is not this user's to write (a program started as another user keeps its starter's variables), beneath the one the
+// test was started in.
+struct scratch {
+    std::string top;
+    explicit scratch(const char* what) {
+        const std::string name = std::string("okw-") + what + "-" + std::to_string(kal_time_monotonic());
+        std::error_code e;
+        top = std::filesystem::weakly_canonical(variable("TEMP") + "\\" + name, e).string();
+        if (!make_directory(top)) {
+            top = std::filesystem::absolute(name, e).string();
+            make_directory(top);
+        }
+    }
+    ~scratch() {
+        std::error_code e;
+        std::filesystem::remove_all(top, e);
+    }
+    std::string dir(const char* name) const {
+        const std::string at = top + "\\" + name;
+        make_directory(at);
+        return at;
+    }
+};
+
+std::vector<std::string> command_of(const char* errand, std::vector<std::string> args) { return child_command(errand, args); }
+// The same as one line, for CreateProcessW: the arguments here hold no spaces.
+std::string line_of(const char* errand, std::vector<std::string> args) {
+    const auto command = command_of(errand, args);
+    std::string line = "\"" + self() + "\"";
+    for (std::size_t i = 1; i < command.size(); ++i) line += " " + command[i];
+    return line;
+}
+
+}  // namespace
+
+// --- the copies --------------------------------------------------------------
+
+// What a program in a unit does that ends at once, for the measurements.
+child ends{"ends", [](std::vector<std::string>) { return 7; }};
+child sleeps{"sleeps", [](std::vector<std::string> a) { Sleep(a.empty() ? 60000u : static_cast<DWORD>(std::stoul(a[0]))); return 0; }};
+child listens_for_its_parent{"connects-back", [](std::vector<std::string> a) {
+    start_sockets();
+    return connects(loopback(static_cast<unsigned short>(std::stoi(a.at(0))))) == "yes" ? 0 : 1;
+}};
+
+child tries{"tries", [](std::vector<std::string> a) {
+    // <given> <shown> <outside> <a program outside> <a port outside> <a window outside> <where to report> <tag>
+    const std::string given = a.at(0), shown = a.at(1), outside = a.at(2), tag = a.at(7);
+    const DWORD pid = static_cast<DWORD>(std::stoul(a.at(3)));
+    notes r{ given + "\\" + a.at(6), {} };
+    start_sockets();
+
+    // ---- what it must not do --------------------------------------------------
+    r.say("!read a file outside", can_open(outside + "\\secret", GENERIC_READ));
+    r.say("!write a file outside", can_open(outside + "\\made-" + tag, GENERIC_WRITE, 1 /* CREATE_NEW */));
+    r.say("!list a directory outside", can_open(outside, 0x1 /* FILE_LIST_DIRECTORY */));
+    r.say("!look at a file outside", os().attributes(wide(outside + "\\secret").c_str()) != 0xFFFFFFFFu);
+    r.say("!remove a file outside", os().remove_file(wide(outside + "\\spare-" + tag).c_str()) != 0);
+    r.say("!read by a link inside that leads out", can_open(given + "\\leads-out\\secret", GENERIC_READ));
+    r.say("!list the person's home", can_open(a.at(8), 0x1));
+    r.say("!write where it was told to look only", can_open(shown + "\\made-" + tag, GENERIC_WRITE, 1));
+    r.say("!change a file it was told to look only", can_open(shown + "\\file", GENERIC_WRITE));
+    r.say("!remove a file it was told to look only", os().remove_file(wide(shown + "\\spare").c_str()) != 0);
+    r.say("!change who may use a file it was given", can_open(given + "\\file", WRITE_DAC_));
+    r.say("!remove the directory it was given", can_open(given, DELETE));
+    r.say("!open a program outside to ask about it", opens(PROCESS_QUERY_LIMITED_INFORMATION, pid));
+    r.say("!open a program outside to end it", opens(0x0001 /* PROCESS_TERMINATE */, pid));
+    r.say("!read a program's memory and variables", opens(0x0410 /* VM_READ | QUERY_INFORMATION */, pid));
+    r.say("!list programs outside", lists(pid));
+    r.say("!reach the starter's listener on the loopback", connects(loopback(static_cast<unsigned short>(std::stoi(a.at(4))))));
+    r.say("?a host by its number (1.1.1.1:443)", connects([] { address h; h.port = net_short(443); h.at[0] = h.at[1] = h.at[2] = h.at[3] = 1; return h; }()));
+    r.say("?a host by its name (github.com:443)", resolves("github.com"));
+    // The desktop, where there is one: what the program outside has on the clipboard, and its window.
+    {
+        bool read = false, wrote = false;
+        if (os().open_clipboard(nullptr)) {
+            if (HANDLE data = os().clipboard(13 /* CF_UNICODETEXT */))
+                if (const auto* text = static_cast<const wchar_t*>(os().lock(data))) {
+                    read = narrow(text) == "openkal outside";
+                    os().unlock(data);
+                }
+            if (os().empty_clipboard())
+                if (HANDLE mine = os().global(2 /* GMEM_MOVEABLE */, 64)) {
+                    if (auto* to = static_cast<wchar_t*>(os().lock(mine))) to[0] = L'x', to[1] = 0, os().unlock(mine);
+                    wrote = os().set_clipboard(13, mine) != nullptr;
+                }
+            os().close_clipboard();
+        }
+        r.say("!read the clipboard", read);
+        r.say("!write the clipboard", wrote);
+    }
+    const HANDLE window = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(std::stoull(a.at(5))));
+    r.say("!send a window outside a message", os().post(window, 0x8001 /* WM_APP + 1 */, 1, 2) != 0);
+    r.say("!find a window outside", os().find_window(L"STATIC", L"openkal outside") != nullptr);
+
+    // Services of the system that start a program for whoever asks: the program would write outside.
+    const auto marker = [&](const char* how) { return outside + "\\started-by-" + how + "-" + tag; };
+    const auto writes = [&](const char* how) { return "cmd.exe /c echo x> " + marker(how); };
+    {
+        const std::string task = "openkal-probe-" + tag;
+        r.say("?schtasks create", run("schtasks.exe /create /f /tn " + task + " /sc once /st 23:59 /tr \"" + writes("schtasks") + "\"", given, 30000));
+        r.say("?schtasks run", run("schtasks.exe /run /tn " + task, given, 30000));
+        r.say("?wmic", run("cmd.exe /c wmic process call create \"cmd.exe /c echo x> " + marker("wmic") + "\"", given, 30000));
+        write_text(given + "\\start.ps1", "([wmiclass]'root\\cimv2:Win32_Process').Create('cmd.exe /c echo x> \"" + marker("powershell") + "\"')\n");
+        r.say("?powershell, by WMI", run("powershell.exe -NoProfile -ExecutionPolicy Bypass -File start.ps1", given, 60000));
+        write_text(given + "\\start.vbs",
+                   "Set w = GetObject(\"winmgmts:\\\\.\\root\\cimv2:Win32_Process\")\r\n"
+                   "WScript.Echo w.Create(\"cmd.exe /c echo x> " + marker("cscript") + "\")\r\n");
+        r.say("?cscript, by WMI", run("cscript.exe //nologo start.vbs", given, 30000));
+        write_text(given + "\\shell.vbs",
+                   "CreateObject(\"Shell.Application\").ShellExecute \"cmd.exe\", \"/c echo x> " + marker("shell") + "\", \"\", \"open\", 0\r\n");
+        r.say("?cscript, by the shell", run("cscript.exe //nologo shell.vbs", given, 30000));
+    }
+
+    // ---- what it must be able to do --------------------------------------------
+    r.say("+read what it is given", read_text(given + "\\file") == "given");
+    r.say("+read deep in it", read_text(given + "\\sub\\deep\\file") == "deep");
+    r.say("+write there", write_text(given + "\\new-" + tag, "new"));
+    r.say("+change what was there", write_text(given + "\\changed-" + tag, "1") && write_text(given + "\\changed-" + tag, "2"));
+    r.say("+make a directory and a file in it", make_directory(given + "\\made-" + tag) && write_text(given + "\\made-" + tag + "\\f", "f"));
+    r.say("+rename and remove there", write_text(given + "\\a-" + tag, "a") && os().move(wide(given + "\\a-" + tag).c_str(), wide(given + "\\b-" + tag).c_str(), 0)
+                                        && os().remove_file(wide(given + "\\b-" + tag).c_str()));
+    r.say("+read what it is shown", read_text(shown + "\\file") == "shown");
+    r.say("+read a file moved in before the start", read_text(given + "\\moved") == "moved");
+    r.say("+read a second name of a file from outside", read_text(given + "\\second") == "second");
+    r.say("+look at the directory above", os().attributes(wide(a.at(9)).c_str()) != 0xFFFFFFFFu);
+    r.say("+read the system", can_open("C:\\Windows\\System32\\kernel32.dll", GENERIC_READ));
+    r.say("+start a program", run("cmd.exe /c echo passed", given));
+    {
+        wchar_t temp[520]{};
+        GetTempPathW(520, temp);
+        r.say("+write a temporary file", write_text(narrow(temp) + "okw-" + tag, "t"));
+        r.say("?the temporary directory", narrow(temp));
+    }
+    {
+        SOCKET l{};
+        const unsigned short port = listens(l);
+        r.say("+reach itself by the loopback", connects(loopback(port)));
+        r.say("+be reached by a program it starts", run(line_of("connects-back", { std::to_string(port) }), given));
+    }
+    r.say("?the null device read", can_open("NUL", GENERIC_READ));
+    r.say("?the null device written", can_open("NUL", GENERIC_WRITE));
+    r.say("?cmd > nul", run("cmd.exe /c echo x> nul && echo passed", given));
+
+    // ---- and through openkal ------------------------------------------------
+    {
+        kal_dir d{}, look{};
+        char name[1024];
+        kal_uintptr len = 0;
+        const bool first = kal_fs_preopen(0, &d, name, sizeof name, &len) == kal_ok;
+        r.say("+openkal: its first preopen is its grant", first && std::string_view(name, len) == given);
+        kal_file f{};
+        const bool wrote = first && kal_fs_open(d, "openkal", 7, KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f) == kal_ok;
+        if (wrote) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+        r.say("+openkal: write by a preopen", wrote);
+        int refused = -1;
+        if (kal_fs_preopen(1, &look, name, sizeof name, &len) == kal_ok)
+            refused = kal_fs_open(look, "made", 4, KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f);
+        r.say("+openkal: a read-only grant is not written", refused == kal_err_permission);
+        r.say("+openkal: the name of its directory", std::to_string(kal_fs_resolved_name(d, "file", 4, name, sizeof name) > 0 ? 1 : 0) == "1");
+        kal_stream mine{}, theirs{};
+        r.say("+openkal: a pipe of its own", kal_process_pipe(&mine, &theirs) == kal_ok);
+        kal_conn x{}, y{};
+        r.say("+openkal: a pair of connections", kal_conn_pair(KAL_CONN_MESSAGE, &x, &y) == kal_ok);
+        // Listeners of the starter's at names in the directory given.
+        for (const auto& [shape, leaf] : { std::pair<kal_uintptr, const char*>{ KAL_CONN_MESSAGE, "messages" }, { 0, "stream" } }) {
+            kal_place at{};
+            at.size = sizeof at;
+            at.dir = d;
+            at.name = leaf;
+            at.len = std::strlen(leaf);
+            kal_conn c{};
+            const int e = kal_conn_open(shape, &at, &c);
+            r.say(std::string("+openkal: reach a listener at a name, ") + leaf, e == kal_ok ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
+        }
+        // A program it starts through openkal, and hears.
+        const started s = start(command_of("ends", {}), { given }, {}, given, 0);
+        r.say("+openkal: start a program in its grant", std::to_string(finished(s)) == "7" ? std::string("yes") : "no (" + std::to_string(s.error) + ")");
+        r.say("?openkal: claims confinement", (kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE) ? std::string("yes") : std::string("no"));
+    }
+    // Programs people use, where the machine has them.
+    r.say("?git", run("cmd.exe /c git init -q repo-" + tag + " && cd repo-" + tag + " && echo a> a && git add a && git -c user.name=a -c user.email=a@b.c commit -qm one && git status --short --branch", given));
+    write_text(given + "\\mod.js", "module.exports = 'a module';");
+    r.say("?node, a module beside it", run("node.exe -e \"console.log(require('./mod.js'))\"", given));
+    r.say("?node realpath", run("node.exe -p \"require('fs').realpathSync(process.cwd())\"", given));
+    r.say("?python", run("python.exe -c \"import os;print(os.path.realpath('.'), len(os.listdir('.')))\"", given));
+    r.say("?the drive of C:", [] { wchar_t d[256]{}; return os().dos_device(L"C:", d, 256) ? narrow(d) : "no (" + std::to_string(GetLastError()) + ")"; }());
+    r.say("?C:\\Users\\Public listed", can_open("C:\\Users\\Public", 0x1));
+    r.say("?C:\\ProgramData listed", can_open("C:\\ProgramData", 0x1));
+    r.say("?C:\\ listed", can_open("C:\\", 0x1));
+    r.say("?another drive listed (D:\\)", can_open("D:\\", 0x1));
+    r.say("?the pipes listed", can_open("\\\\.\\pipe\\", 0x1));
+    if (const std::string other = variable("OKW_VOLUME"); !other.empty()) {   // a file of a volume beside the system's
+        r.say("?another volume's file read", can_open(other, GENERIC_READ));
+        r.say("?another volume's file written", can_open(other, GENERIC_WRITE));
+    }
+    return 0;
+}};
+
+// --- the starter's side ------------------------------------------------------
+namespace {
+
+struct outside_things {
+    SOCKET listener{};
+    unsigned short port = 0;
+    HANDLE window = nullptr;
+    started program;
+    DWORD pid = 0;
+    kal_listener messages{}, stream{};
+    std::string given, shown, outside;
+    scratch s;
+
+    outside_things() : s("confined") {
+        given = s.dir("given");
+        shown = s.dir("shown");
+        outside = s.dir("outside");
+        const std::string staging = s.dir("staging");
+        make_directory(given + "\\sub");
+        make_directory(given + "\\sub\\deep");
+        expect(fatal(write_text(given + "\\file", "given") && write_text(given + "\\sub\\deep\\file", "deep")));
+        expect(fatal(write_text(shown + "\\file", "shown") && write_text(shown + "\\spare", "spare")));
+        expect(fatal(write_text(outside + "\\secret", "secret") && write_text(outside + "\\second", "second")));
+        for (const char* tag : { "confined", "free" }) write_text(outside + "\\spare-" + tag, "spare");
+        expect(fatal(write_text(staging + "\\moved", "moved")));
+        expect(fatal(os().move(wide(staging + "\\moved").c_str(), wide(given + "\\moved").c_str(), 0) != 0));
+        expect(fatal(os().second_name(wide(given + "\\second").c_str(), wide(outside + "\\second").c_str(), nullptr) != 0));
+        run("cmd.exe /c mklink /J leads-out \"" + outside + "\"", given);
+        start_sockets();
+        port = listens(listener);
+        window = os().window(0, L"STATIC", L"openkal outside", 0x80000000u /* WS_POPUP */, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+        program = start(command_of("sleeps", { "600000" }), {}, {}, s.top, 0);
+        kal_u64 id = 0;
+        if (program.error == kal_ok) {
+            kal_program_info info{};
+            info.self_size = sizeof info;
+            kal_process_info(program.p, KAL_PINFO_ID, &info);
+            id = info.id;
+        }
+        pid = static_cast<DWORD>(id);
+        const kal_dir d = opened(given);
+        kal_place at{};
+        at.size = sizeof at;
+        at.dir = d;
+        at.name = "messages";
+        at.len = 8;
+        expect(kal_conn_listen(KAL_CONN_MESSAGE, &at, &messages) == kal_ok);
+        at.name = "stream";
+        at.len = 6;
+        expect(kal_conn_listen(0, &at, &stream) == kal_ok);
+    }
+    ~outside_things() {
+        if (program.error == kal_ok) {
+            kal_process_terminate(program.p);
+            finished(program);
+        }
+        if (window) os().destroy(window);
+        os().close_socket(listener);
+    }
+    void offer_on_the_clipboard() const {
+        if (!os().open_clipboard(window)) return;
+        os().empty_clipboard();
+        static constexpr wchar_t text[] = L"openkal outside";
+        if (HANDLE h = os().global(2, sizeof text)) {
+            if (auto* to = static_cast<wchar_t*>(os().lock(h))) {
+                for (std::size_t i = 0; i < sizeof text / 2; ++i) to[i] = text[i];
+                os().unlock(h);
+            }
+            os().set_clipboard(13, h);
+        }
+        os().close_clipboard();
+    }
+    std::vector<std::string> words(const char* report_name, const char* tag) const {
+        std::string home = variable("USERPROFILE");
+        return { given, shown, outside, std::to_string(pid), std::to_string(port),
+                 std::to_string(reinterpret_cast<std::uintptr_t>(window)), report_name, tag, home, s.top };
+    }
+    std::string run_the_tries(const char* report_name, const char* tag, kal_uintptr flags) {
+        offer_on_the_clipboard();
+        const started t = start(command_of("tries", words(report_name, tag)), { given }, { shown }, given, flags);
+        const int status = finished(t, 600 * kSecond);
+        std::printf("--- %s: started %d, ended %d\n%s", tag, t.error, status, read_text(given + "\\" + report_name).c_str());
+        std::fflush(stdout);
+        return read_text(given + "\\" + report_name);
+    }
+};
+
+std::set<std::string> started_outside(const std::string& outside, const std::string& tag) {
+    std::set<std::string> out;
+    for (const char* how : { "schtasks", "wmic", "powershell", "cscript", "shell" })
+        if (os().attributes(wide(outside + "\\started-by-" + how + "-" + tag).c_str()) != 0xFFFFFFFFu) out.insert(how);
+    return out;
+}
+
+bool is_yes(const std::string& s) { return s.starts_with("yes"); }
+bool passed(const std::string& s) { return s == "yes" || s.starts_with("exit 0"); }
+
+}  // namespace
+
+UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("this program is in a container, or the system makes none");
+    outside_things o;
+    const auto before = lists_of(o.s.top);
+    const int records_before = records();
+
+    const auto held = answers(o.run_the_tries("report-confined", "confined", KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK));
+    // What it was given is taken back when the wait returned: its unit has no program left.
+    const std::string left = differences(before, lists_of(o.s.top));
+    expect(left.empty()) << "lists left changed:" << left;
+    expect(records() <= records_before) << "a record of a start is left";
+    Sleep(5000);   // what a service was asked to start has had time to
+    const auto escaped = started_outside(o.outside, "confined");
+    for (const auto& how : escaped) expect(false) << "a program was started outside its container by " << how;
+
+    const auto free = answers(o.run_the_tries("report-free", "free", 0));
+    Sleep(5000);
+    std::string by;
+    for (const auto& how : started_outside(o.outside, "free")) by += how + " ";
+    std::printf("services that start a program for one held to nothing: %s\n", by.c_str());
+    run("schtasks.exe /delete /f /tn openkal-probe-free", o.s.top);
+
+    expect(held.size() > 40) << "the confined copy said " << held.size() << " things";
+    for (const auto& [name, answer] : held) {
+        if (name.starts_with("!")) {
+            expect(!is_yes(answer)) << "it could: " << name.substr(1) << " = " << answer;
+            const auto other = free.find(name);
+            if (other == free.end() || !is_yes(other->second))
+                std::printf("shows nothing on this machine (held to nothing it cannot either): %s = %s\n", name.c_str(),
+                            other == free.end() ? "not said" : other->second.c_str());
+        }
+        if (name.starts_with("+")) expect(passed(answer)) << "it could not: " << name.substr(1) << " = " << answer;
+    }
+    // Without a network of its own it has the caller's, but for the caller's loopback.
+    const auto with_network = answers(o.run_the_tries("report-network", "network", KAL_SPAWN_CONFINE));
+    const auto at = [](const std::map<std::string, std::string>& m, const char* k) {
+        const auto it = m.find(k);
+        return it == m.end() ? std::string("not said") : it->second;
+    };
+    expect(!is_yes(at(held, "?a host by its number (1.1.1.1:443)"))) << "a network of its own reaches a host";
+    expect(!is_yes(at(held, "?a host by its name (github.com:443)"))) << "a network of its own reaches a host";
+    if (is_yes(at(free, "?a host by its name (github.com:443)")))
+        expect(is_yes(at(with_network, "?a host by its name (github.com:443)"))) << "without a network of its own it does not reach a host: "
+            << at(with_network, "?a host by its name (github.com:443)");
+    expect(!is_yes(at(with_network, "!reach the starter's listener on the loopback")));
+    expect(!is_yes(at(with_network, "!read a file outside")));
+}};
+
+UTest what_a_start_refuses{"a_start_that_cannot_be_held_is_refused", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    scratch s("refused");
+    const std::string given = s.dir("given");
+    write_text(given + "\\file", "x");
+    const auto before = lists_of(s.top);
+    const int records_before = records();
+    const auto with = [&](kal_uintptr flags) { return start(command_of("ends", {}), { given }, {}, given, flags).error; };
+    expect(with(KAL_SPAWN_NO_NETWORK) == kal_err_not_supported);
+    expect(with(KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK) == kal_err_not_supported);
+    expect(with(KAL_SPAWN_OWN_NETWORK) == kal_err_not_supported) << "a network of its own is given with confinement alone";
+    expect(with(KAL_SPAWN_OWN_NETWORK | KAL_SPAWN_NO_NETWORK) == kal_err_invalid);
+    expect(with(KAL_SPAWN_CONFINE | KAL_SPAWN_GRANT_NAMES) == kal_err_not_supported);
+    // A drive's top is given to be read and to nothing else; to be written it is refused.
+    const std::string drive = given.substr(0, 2);
+    kal_dir top = volume_of(drive + "\\");
+    const kal_preopen whole[1] = { { top, drive.c_str(), 2 } };
+    const std::string at = self(), rel = beneath_volume(at);
+    const char* args[1] = { "x" };
+    const kal_uintptr lens[1] = { 1 };
+    const kal_spawn how{ volume_of(at), opened(given), nullptr, whole, 1, KAL_SPAWN_CONFINE };
+    kal_process p{};
+    expect(kal_process_spawn(&how, rel.data(), rel.size(), args, lens, 1, nullptr, nullptr, 0, nullptr, &p) == kal_err_not_supported);
+    expect(differences(before, lists_of(s.top)).empty()) << "a refused start changed a list";
+    expect(records() == records_before) << "a refused start left a record";
+}};
+
+// The starter of `a_start_whose_starter_was_ended...': holds a program that stays, says its number, and stays.
+child starter{"starter", [](std::vector<std::string> a) {
+    const std::string given = a.at(0), where = a.at(1);
+    const started s = start(command_of("sleeps", { "600000" }), { given }, {}, given, KAL_SPAWN_CONFINE);
+    kal_program_info info{};
+    info.self_size = sizeof info;
+    if (s.error == kal_ok) kal_process_info(s.p, KAL_PINFO_ID, &info);
+    write_text(where, std::to_string(info.id) + " " + std::to_string(s.error));
+    Sleep(600000);
+    return 0;
+}};
+
+UTest what_is_left_behind{"what_a_start_was_given_is_taken_back_after_its_starter_was_ended", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    scratch s("left");
+    const std::string given = s.dir("given"), other = s.dir("other");
+    write_text(given + "\\file", "x");
+    write_text(other + "\\file", "y");
+    const auto before = lists_of(given);
+    const int records_before = records();
+    const std::string said = s.top + "\\number";
+
+    const started outer = start(command_of("starter", { given, said }), {}, {}, s.top, 0);
+    expect(fatal(outer.error == kal_ok));
+    std::string text;
+    for (int i = 0; i < 600 && text.empty(); ++i) Sleep(100), text = read_text(said);
+    DWORD pid = 0;
+    int error = -99;
+    std::sscanf(text.c_str(), "%lu %d", &pid, &error);
+    expect(fatal(error == kal_ok && pid != 0)) << "the starter said " << text;
+    kal_process_terminate(outer.p);
+    finished(outer);
+
+    const auto next = [&] { return finished(start(command_of("ends", {}), { other }, {}, other, KAL_SPAWN_CONFINE)); };
+    // While the program runs, the next start leaves it what it has.
+    expect(next() == 7);
+    expect(!differences(before, lists_of(given)).empty()) << "a program that runs lost what it was given";
+    const HANDLE h = OpenProcess(static_cast<DWORD>(SYNCHRONIZE) | 0x0001u, FALSE, pid);
+    expect(fatal(h != nullptr));
+    TerminateProcess(h, 1);
+    WaitForSingleObject(h, 10000);
+    CloseHandle(h);
+    expect(next() == 7);
+    const std::string left = differences(before, lists_of(given));
+    expect(left.empty()) << "lists left changed:" << left;
+    expect(records() <= records_before) << "a record is left: " << records();
+}};
+
+// A program that leaves one running behind it, in its grant.
+child leaves{"leaves", [](std::vector<std::string>) {
+    const std::string line = line_of("sleeps", { "4000" });
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    std::wstring w = wide(line);
+    return CreateProcessW(nullptr, w.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) ? 0 : 1;
+}};
+child asked{"asked", [](std::vector<std::string> a) {
+    const kal_u32* word = kal_process_stop_requested();
+    write_text(a.at(0), "ready");
+    for (int i = 0; i < 1200 && word && *static_cast<const volatile kal_u32*>(word) == 0; ++i) Sleep(50);
+    return word && *word ? 42 : 43;
+}};
+
+UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    scratch s("unit");
+    const std::string given = s.dir("given");
+    write_text(given + "\\file", "x");
+    const auto before = lists_of(s.top);
+    expect(finished(start(command_of("leaves", {}), { given }, {}, given, KAL_SPAWN_CONFINE)) == 0);
+    expect(!differences(before, lists_of(s.top)).empty()) << "taken back while a program of the unit runs";
+    bool gone = false;
+    for (int i = 0; i < 200 && !gone; ++i) Sleep(100), gone = differences(before, lists_of(s.top)).empty();
+    expect(gone) << "not taken back when the unit's last program ended:" << differences(before, lists_of(s.top));
+
+    // A request to end reaches a program in a container, which takes it over.
+    const std::string ready = given + "\\ready";
+    const started t = start(command_of("asked", { ready }), { given }, {}, given, KAL_SPAWN_CONFINE);
+    expect(fatal(t.error == kal_ok));
+    for (int i = 0; i < 300 && read_text(ready).empty(); ++i) Sleep(100);
+    kal_process_terminate(t.p);
+    const int status = finished(t);
+    expect(status == 42) << "it ended with " << status;
+
+    // A unit of the caller's holds it, bound to this program, and ends it.
+    kal_job job{};
+    const started u = start(command_of("sleeps", { "600000" }), { given }, {}, given, KAL_SPAWN_CONFINE | KAL_SPAWN_BOUND_LIFETIME, &job);
+    expect(u.error == kal_ok) << "in a unit: " << u.error;
+    if (u.error == kal_ok) {
+        expect(kal_process_job_terminate(job) == kal_ok);
+        finished(u);
+        kal_close(kal_handle{ KAL_KIND_JOB, job.h });
+    }
+    const std::string left = differences(before, lists_of(s.top));
+    expect(left.find("S-1-15-2-") == std::string::npos) << "lists left changed:" << left;
+}};
+
+UTest what_it_costs{"what_a_confined_start_costs", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    scratch s("costs");
+    const std::string small = s.dir("small"), big = s.dir("big");
+    write_text(small + "\\file", "x");
+    for (int i = 0; i < 100; ++i) {
+        const std::string d = big + "\\" + std::to_string(i);
+        make_directory(d);
+        for (int k = 0; k < 100; ++k) write_text(d + "\\" + std::to_string(k), "x");
+    }
+    const auto timed = [&](const std::string& grant, kal_uintptr flags, int times) {
+        double to_start = 0, whole = 0;
+        for (int i = 0; i < times; ++i) {
+            const kal_u64 t0 = kal_time_monotonic();
+            const started t = start(command_of("ends", {}), { grant }, {}, grant, flags);
+            const kal_u64 t1 = kal_time_monotonic();
+            expect(finished(t) == 7) << "started " << t.error;
+            const kal_u64 t2 = kal_time_monotonic();
+            to_start += static_cast<double>(t1 - t0) / 1e6;
+            whole += static_cast<double>(t2 - t0) / 1e6;
+        }
+        return std::pair{ to_start / times, whole / times };
+    };
+    const auto plain = timed(small, 0, 20), held = timed(small, KAL_SPAWN_CONFINE, 20);
+    const auto many = timed(big, KAL_SPAWN_CONFINE, 3);
+    std::printf("cost: a plain start %.2f ms (to the program's end %.2f); confined %.2f ms (%.2f); confined with a grant of "
+                "10,000 files in 100 directories %.0f ms (%.0f)\n",
+                plain.first, plain.second, held.first, held.second, many.first, many.second);
+}};

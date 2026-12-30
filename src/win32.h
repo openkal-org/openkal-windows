@@ -225,6 +225,7 @@ enum : DWORD {
     // one this system documents for `PROC_THREAD_ATTRIBUTE_HANDLE_LIST'.
     EXTENDED_STARTUPINFO_PRESENT     = 0x00080000u,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002u,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009u,
 
     INFINITE       = 0xFFFFFFFFu,
     WAIT_OBJECT_0  = 0x00000000u,
@@ -372,6 +373,9 @@ OKW_IMPORT BOOL   OKW_API FlushFileBuffers(HANDLE);
 // signal. src/net.cpp and src/datagram.cpp say why the socket is overlapped at
 // all.
 OKW_IMPORT HANDLE OKW_API CreateEventW(SECURITY_ATTRIBUTES*, BOOL, BOOL, LPCWSTR);
+// One program at a time writes access lists for the starts it holds in containers (confine.cpp).
+OKW_IMPORT HANDLE OKW_API CreateMutexW(SECURITY_ATTRIBUTES*, BOOL, LPCWSTR);
+OKW_IMPORT BOOL   OKW_API ReleaseMutex(HANDLE);
 // The requests to end that other programs make of this one, counted: src/process.cpp.
 constexpr DWORD SEMAPHORE_MODIFY_STATE_ = 0x0002;
 constexpr ULONG WT_EXECUTEINWAITTHREAD_ = 0x00000004;

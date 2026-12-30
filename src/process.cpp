@@ -4,6 +4,7 @@
 #include "rights.h"
 #include "lent.h"
 #include "names.h"
+#include "confine.h"
 #include <openkal/env.h>
 #include <openkal/process.h>
 #include <openkal/memory.h>
@@ -121,7 +122,7 @@ okw_uptr given_name(kal_dir at_start, HANDLE dir, wchar_t* out) {
         break;
     }
     // Step 3's name, which step 2 also reads.
-    const DWORD n = GetFinalPathNameByHandleW(dir, out, okw::kMaxName - 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    const okw_uptr n = okw::final_dos_name(dir, out, okw::kMaxName - 1);
     if (n == 0 || n >= okw::kMaxName - 1) return 0;
     out[n] = 0;
     okw_uptr final_len = plain_name(out, n);
@@ -134,8 +135,7 @@ okw_uptr given_name(kal_dir at_start, HANDLE dir, wchar_t* out) {
         // which the implementation must not reference.
         wchar_t wfinal[okw::kMaxName];
         wchar_t candidate[okw::kMaxName];
-        const DWORD wn = wh ? GetFinalPathNameByHandleW(wh, wfinal, okw::kMaxName - 1,
-                                                        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) : 0;
+        const okw_uptr wn = wh ? okw::final_dos_name(wh, wfinal, okw::kMaxName - 1) : 0;
         if (wn != 0 && wn < okw::kMaxName - 1) {
             wfinal[wn] = 0;
             const okw_uptr wf = plain_name(wfinal, wn);
@@ -239,19 +239,25 @@ struct attribute_list {
     unsigned long long size = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
 
-    bool build(const inheritance& window) {
-        if (window.count == 0) return false;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    // The handles that cross and, for a confined start, the container it is made in.
+    bool build(const inheritance& window, void* container, unsigned long long container_size) {
+        const DWORD n = (window.count != 0 ? 1u : 0u) + (container != nullptr ? 1u : 0u);
+        if (n == 0) return false;
+        InitializeProcThreadAttributeList(nullptr, n, 0, &size);
         buffer = kal_alloc(static_cast<kal_uintptr>(size), alignof(void*));
         if (buffer == nullptr) return false;
         list = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer);
-        if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) { list = nullptr; return false; }
+        if (!InitializeProcThreadAttributeList(list, n, 0, &size)) { list = nullptr; return false; }
         // `window.list' outlives this call --- it is the caller's local, held
         // until CreateProcessW returns --- so nothing here copies it again.
-        if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                       const_cast<HANDLE*>(window.list),
-                                       static_cast<unsigned long long>(window.count) * sizeof(HANDLE),
-                                       nullptr, nullptr)) {
+        if ((window.count != 0
+             && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                           const_cast<HANDLE*>(window.list),
+                                           static_cast<unsigned long long>(window.count) * sizeof(HANDLE),
+                                           nullptr, nullptr))
+            || (container != nullptr
+                && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, container,
+                                              container_size, nullptr, nullptr))) {
             DeleteProcThreadAttributeList(list);
             list = nullptr;
             return false;
@@ -1033,12 +1039,18 @@ int kal_process_spawn(const kal_spawn* how,
     constexpr kal_uintptr nulls = KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_OUT | KAL_SPAWN_NULL_ERR;
     constexpr kal_uintptr preferences = KAL_SPAWN_RESOURCES_BALANCED | KAL_SPAWN_RESOURCES_PERFORMANCE
                                       | KAL_SPAWN_RESOURCES_ECONOMY;
-    // KAL_SPAWN_CONFINE is not among them: this system holds a program to
-    // directories only by changing who may reach them for everyone (a
-    // security descriptor of each file), which a start does not get to do.
+    // A NETWORK OF ITS OWN AND NONE AT ALL exclude each other (clause 7.28). None at all is not offered: a
+    // program in a container still has its own loopback.
+    if ((how->flags & KAL_SPAWN_OWN_NETWORK) && (how->flags & KAL_SPAWN_NO_NETWORK)) return kal_err_invalid;
     if ((how->flags & ~(KAL_SPAWN_BOUND_LIFETIME | KAL_SPAWN_ONE_STRING | nulls | preferences
-                        | KAL_SPAWN_FOREGROUND | KAL_SPAWN_NO_TERMINAL | KAL_SPAWN_KEEP_UNIT)) != 0)
+                        | KAL_SPAWN_FOREGROUND | KAL_SPAWN_NO_TERMINAL | KAL_SPAWN_KEEP_UNIT
+                        | KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK)) != 0)
         return kal_err_not_supported;
+    // HELD TO ITS GRANTS BY A CONTAINER (confine.cpp). A network of its own is the container's too: without one
+    // there is nothing here that holds a program off the network, so it is given only with confinement.
+    const bool confined = (how->flags & KAL_SPAWN_CONFINE) != 0;
+    const bool own_network = (how->flags & KAL_SPAWN_OWN_NETWORK) != 0;
+    if ((own_network && !confined) || (confined && !okw::confine::available())) return kal_err_not_supported;
     // A UNIT THAT KEEPS ITS PROGRAMS (0.27.4, clause 7.26) is every unit here: a job is left
     // by none of its members. The flag forms one, and what it adds is that a message may
     // carry it.
@@ -1227,6 +1239,14 @@ int kal_process_spawn(const kal_spawn* how,
         if (device.h == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
     }
 
+    // WHAT IT IS GIVEN, BEFORE IT IS MADE, and taken back by `held' on every way out below but the one that
+    // hands the program over.
+    okw::confine::held held;
+    if (confined) {
+        if (const int rc = held.prepare(image, how->work, how->grants, how->grant_count, own_network); rc != kal_ok)
+            return rc;
+    }
+
     STARTUPINFOEXW ex{};
     STARTUPINFOW& startup = ex.startup;
     startup.cb = sizeof(STARTUPINFOW);
@@ -1287,14 +1307,16 @@ int kal_process_spawn(const kal_spawn* how,
         attribute_list attrs;
         // SUSPENDED WHEN IT IS TO BE PLACED, so that nothing it starts can
         // escape the job before the job holds it.
-        DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit ? 0x4u /* CREATE_SUSPENDED */ : 0u)
+        DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit || confined ? 0x4u /* CREATE_SUSPENDED */ : 0u)
                        | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u) | (windowless ? CREATE_NO_WINDOW : 0u);
         BOOL  inherit_handles = FALSE;
-        if (window.count > 0 && attrs.build(window)) {
+        if (attrs.build(window, confined ? held.capabilities() : nullptr, confined ? held.capabilities_size() : 0)) {
             startup.cb = sizeof(STARTUPINFOEXW);
             ex.lpAttributeList = attrs.list;
             creation |= EXTENDED_STARTUPINFO_PRESENT;
-            inherit_handles = TRUE;
+            inherit_handles = window.count > 0;
+        } else if (confined && failed == kal_ok) {
+            failed = kal_err_no_memory;    // never outside its container
         }
 
         if (failed == kal_ok) {
@@ -1326,6 +1348,17 @@ int kal_process_spawn(const kal_spawn* how,
         return okw::translate_win32(why);
     }
 
+    // THE UNIT ITS CONTAINER IS WATCHED BY, within the caller's: what it was given is taken back when that has no
+    // program left.
+    if (confined) {
+        if (const int rc = held.enter(info.hProcess); rc != kal_ok) {
+            TerminateProcess(info.hProcess, 127);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
+            return rc;
+        }
+    }
+
     // THE BOUND LIFETIME (K5), nested beneath the unit where there is one.
     bound_record* record = nullptr;
     if (bound) {
@@ -1355,7 +1388,8 @@ int kal_process_spawn(const kal_spawn* how,
         DWORD mode = 0;
         if (input && GetConsoleMode(input, &mode)) give_foreground(unit);
     }
-    if (bound || unit) ResumeThread(info.hThread);
+    if (confined) held.release();
+    if (bound || unit || confined) ResumeThread(info.hThread);
     CloseHandle(info.hThread);
 
     // The caller's word, written only now, and only for a unit this start made.
@@ -1471,6 +1505,22 @@ bool requests_of(HANDLE program, DWORD number, wchar_t (&name)[64]) {
         for (int shift = 28; shift >= 0; shift -= 4) name[at++] = L"0123456789abcdef"[(part >> shift) & 15];
     name[at] = 0;
     return true;
+}
+
+// The semaphore of `program', among this session's names or, for a program in a container, among its container's
+// (`Local\AppContainerNamedObjects\S-1-15-2-...\').
+HANDLE open_requests(HANDLE program, const wchar_t (&name)[64]) {
+    if (HANDLE found = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE_, FALSE, name)) return found;
+    wchar_t sid[192];
+    if (!okw::confine::container_of(program, sid)) return nullptr;
+    wchar_t within[320];
+    okw_uptr at = 0;
+    for (const wchar_t* p = L"Local\\AppContainerNamedObjects\\"; *p; ++p) within[at++] = *p;
+    for (const wchar_t* p = sid; *p; ++p) within[at++] = *p;
+    within[at++] = L'\\';
+    for (const wchar_t* p = name + 6 /* Local\ */; *p; ++p) within[at++] = *p;
+    within[at] = 0;
+    return OpenSemaphoreW(SEMAPHORE_MODIFY_STATE_, FALSE, within);
 }
 
 void OKW_API stop_asked(LPVOID, unsigned char) { request_arrived(); }
@@ -1763,7 +1813,9 @@ int kal_process_pipe(kal_stream* mine, kal_stream* theirs) {
     static long counter = 0;
     const unsigned long n = static_cast<unsigned long>(okw::atomic::increment(&counter));
     wchar_t name[64];
-    const wchar_t prefix[] = L"\\\\.\\pipe\\openkal-pipe-";
+    // In a container a pipe has a name only among its container's.
+    const wchar_t* const prefix = okw::confine::inside_a_container() ? L"\\\\.\\pipe\\LOCAL\\openkal-pipe-"
+                                                                       : L"\\\\.\\pipe\\openkal-pipe-";
     int at = 0;
     for (const wchar_t* c = prefix; *c; ++c) name[at++] = *c;
     auto put = [&](unsigned long v) {
@@ -1839,6 +1891,7 @@ int kal_process_wait(kal_process p, int* status, int* terminated) {
         return okw::translate_win32(GetLastError());
     DWORD code = 0;
     if (!GetExitCodeProcess(h, &code)) return okw::translate_win32(GetLastError());
+    okw::confine::ended(h);
     // This environment reports one number and does not say whether the program
     // chose it. A program terminated by the environment is given the number the
     // terminating call supplied, and this implementation supplies one that is
@@ -1869,7 +1922,7 @@ int kal_process_terminate(kal_process p) {
     // A program that takes requests over is asked and ends as it will; any other is ended.
     wchar_t name[64];
     if (requests_of(h, GetProcessId(h), name))
-        if (HANDLE requests = OpenSemaphoreW(SEMAPHORE_MODIFY_STATE_, FALSE, name)) {
+        if (HANDLE requests = open_requests(h, name)) {
             const BOOL asked = ReleaseSemaphore(requests, 1, nullptr);
             CloseHandle(requests);
             if (asked) return kal_ok;
@@ -1905,11 +1958,15 @@ void okw_process_close(kal_process p) {
     }
 }
 
-// ONE POSITION IS DELIBERATELY ABSENT, BECAUSE THE CALL REFUSES IT. A word
+// SOME POSITIONS ARE DELIBERATELY ABSENT, BECAUSE THE CALL REFUSES THEM. A word
 // claiming a facility the operation then declines is the disagreement clause
 // 6.2 exists to prevent, so the two are written together and read together:
 //
-//   CONFINE         kal_process_spawn refuses KAL_SPAWN_CONFINE (0.23)
+//   NO_NETWORK      a program in a container still has its own loopback
+//   GRANT_NAMES     a name means the same to every program here
+//
+// CONFINE, CONFINE_PROGRAMS and OWN_NETWORK are a container's (confine.cpp), and claimed where this program can make
+// one: not from within one. A network of the program's own is given with KAL_SPAWN_CONFINE alone.
 //
 // BOUND_LIFETIME and STOP_REQUESTED were absent until 0.13 (K5, K3); GRANT_DIR
 // until 0.19.0 (openkal 0.23), which conveys a grant as an inherited handle.
@@ -1931,6 +1988,7 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | KAL_PROCESS_PROP_NULL_STREAMS    // 0.22: `NUL' at a position
   | KAL_PROCESS_PROP_NO_TERMINAL     // 0.26.3: detached from the console
   | KAL_PROCESS_PROP_UNIT_HELD       // 0.26.3: a job is never left (no breakaway is allowed)
+  | (okw::confine::available() ? KAL_PROCESS_PROP_CONFINE | KAL_PROCESS_PROP_CONFINE_PROGRAMS | KAL_PROCESS_PROP_OWN_NETWORK : 0u)   // 0.24.14
   | KAL_PROCESS_PROP_KEEP_UNIT | KAL_PROCESS_PROP_JOB_MEMBERS   // 0.24.6 (openkal 0.27.4)
   | (freezes() ? KAL_PROCESS_PROP_JOB_PAUSE : 0u)
   | KAL_PROCESS_PROP_GRANT_DIR; }    // 0.23: a grant is an inherited handle
