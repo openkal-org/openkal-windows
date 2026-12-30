@@ -1308,6 +1308,61 @@ std::string left_in_folders() {
 
 }  // namespace
 
+child keeps_memory{"keeps-memory", [](std::vector<std::string>) {
+    kal_conn up{};
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    memory m;
+    if (!m.make("kept") || !sends(up, "mine", { m.handle() })) return 2;
+    std::vector<kal_handle> handles;
+    receives(up, handles);
+    return 7;
+}};
+UTest stress{"temporary_folders_left", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    scratch s("stress");
+    const std::string given = s.dir("given");
+    const int base = container_folders();
+    for (int round = 0; round < 25; ++round) {
+        kal_conn near{}, far{};
+        kal_conn_pair(kMessages, &near, &far);
+        const std::vector<std::string> command = command_of("keeps-memory", {});
+        std::vector<const char*> words;
+        std::vector<kal_uintptr> lens;
+        for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+        const std::string at_self = self(), rel = beneath_volume(at_self);
+        const kal_preopen grants[1] = { { opened(given), given.data(), given.size() } };
+        const kal_spawn how{ volume_of(at_self), grants[0].dir, nullptr, grants, 1, KAL_SPAWN_CONFINE };
+        const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
+        started t;
+        t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+        close(far);
+        std::vector<kal_handle> handles;
+        receives(near, handles);
+        memory held;
+        if (handles.size() == 1) held.map(kal_file{ handles[0].h });
+        sends(near, "go");
+        finished(t);
+        close(near);
+        const int ended = container_folders() - base;
+        held.release();
+        finished(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE));
+        const int next = container_folders() - base;
+        if (next > 0) {
+            std::printf("stress %d: after the end %d, after the next start %d%s\n", round, ended, next, left_in_folders().c_str());
+            int waited = 0;
+            while (container_folders() > base && waited < 5000) Sleep(100), waited += 100;
+            std::printf("stress %d: without another start, %d left after %d ms\n", round, container_folders() - base, waited);
+            finished(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE));
+            std::printf("stress %d: after one more start %d%s\n", round, container_folders() - base, left_in_folders().c_str());
+        } else if (round % 5 == 0) {
+            std::printf("stress %d: after the end %d, after the next start %d\n", round, ended, next);
+        }
+    }
+    std::fflush(stdout);
+    expect(false) << "temporary: shows what was printed";
+}};
+
 UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_boundary", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
     if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
