@@ -145,8 +145,8 @@ the first figure is until the start returned, the one in brackets until the prog
 
 | | a plain start | confined, one file granted | confined, 10,000 files in 100 directories granted |
 |---|---|---|---|
-| x86_64, Windows Server 2022 and 2025 | 0.8–1.8 ms (5–12) | 6–40 ms (12–55) | 0.6–1.8 s (1.4–3.2) |
-| aarch64, Windows 11 | 2–3.5 ms (10–22) | 14–55 ms (26–80) | 0.7–1.8 s (1.6–2.3) |
+| x86_64, Windows Server 2022 and 2025 | 0.8–1.8 ms (5–12) | 6–40 ms (12–55) | 0.6–1.8 s (1.4–3.3) |
+| aarch64, Windows 11 | 2–3.6 ms (10–22) | 14–87 ms (26–108) | 0.7–2.5 s (1.6–2.9) |
 
 Each file of a grant is given an entry and has it taken back, so the cost is in the number of files. Granting the
 directories of two installed tools, node and python, took 5 to 14 seconds the first time on a machine and about one
