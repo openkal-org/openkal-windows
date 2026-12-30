@@ -180,6 +180,11 @@ void adopt_rights(const preopen* t, kal_uintptr count) {
 bool granted(preopen* t, kal_uintptr* n) {
     variable var("KAL_PREOPENS");
     const char* v = var.v;
+    if (okw::confine::inside_a_container()) {   // TEMPORARY
+        okw::confine::trace("granted var", static_cast<unsigned long>(var.n));
+        okw::confine::trace("parent", static_cast<unsigned long>(parent_id()));
+        const char* w = v; long long pid = 0; if (w && number(w, pid)) okw::confine::trace("var pid", static_cast<unsigned long>(pid));
+    }
     if (v == nullptr || !for_this_program(v)) return false;
     kal_uintptr k = 0;
     while (*v == ';' && k < kMaxPreopens) {
@@ -204,6 +209,7 @@ bool granted(preopen* t, kal_uintptr* n) {
         ++k;
         v += len;
     }
+    if (okw::confine::inside_a_container()) okw::confine::trace("parsed", static_cast<unsigned long>(k));
     if (*v != '\0') return false;
     *n = k;
     adopt_rights(t, k);

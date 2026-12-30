@@ -412,6 +412,12 @@ int records() {
     os().close_key(k);
     return static_cast<int>(n);
 }
+// The records once those of ended starts are gone, within a bound: a start's record is the last of it to go.
+int records_after(int before) {
+    int now = records();
+    for (int i = 0; i < 100 && now > before; ++i) Sleep(100), now = records();
+    return now;
+}
 
 // A directory of one test, beneath the user's temporary one: what is above it is the user's profile. Where that one
 // is not this user's to write (a program started as another user keeps its starter's variables), beneath the one the
@@ -805,7 +811,7 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
     // What it was given is taken back when the wait returned: its unit has no program left.
     const std::string left = left_after(before, o.s.top);
     expect(left.empty()) << "lists left changed:" << left;
-    expect(records() <= records_before) << "a record of a start is left";
+    expect(records_after(records_before) <= records_before) << "a record of a start is left";
     Sleep(5000);   // what a service was asked to start has had time to
     const auto escaped = started_outside(o.outside, "confined");
     for (const auto& how : escaped) expect(false) << "a program was started outside its container by " << how;
@@ -917,7 +923,7 @@ UTest what_is_left_behind{"what_a_start_was_given_is_taken_back_after_its_starte
     expect(next() == 7);
     const std::string left = left_after(before, given);
     expect(left.empty()) << "lists left changed:" << left;
-    expect(records() <= records_before) << "a record is left: " << records();
+    expect(records_after(records_before) <= records_before) << "a record is left: " << records();
 }};
 
 // A program that leaves one running behind it, in its grant.
