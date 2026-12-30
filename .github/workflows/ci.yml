@@ -321,6 +321,16 @@ jobs:
           }
           subst mcpp.toml .spec
 
+      - name: A FAT32 volume, for a measurement
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          "create vdisk file=$env:RUNNER_TEMP\fat.vhd maximum=64 type=expandable`nattach vdisk`ncreate partition primary`nformat fs=fat32 quick`nassign letter=Q" |
+            Set-Content "$env:RUNNER_TEMP\fat.txt"
+          diskpart /s "$env:RUNNER_TEMP\fat.txt"
+          Set-Content Q:\file 'on a volume without lists'
+          "OKW_VOLUME=Q:\file" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       # This package's own tests: today, the observation that a spawn does not
       # leak a handle it did not place. A caller-made-inheritable handle never
       # named in a spawn's streams must not reach the started program, and the
@@ -364,6 +374,28 @@ jobs:
           Get-Content "$at\out.txt", "$at\err.txt"
           if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
           if (-not (Select-String -Quiet 'ok +a_unit_of_busy_programs' "$at\out.txt")) { throw 'the unit was not examined' }
+
+      # A user who is no administrator holds a program too (openkal 0.27.8): it may change neither the lists above
+      # its profile nor the null device's, which the runner's administrator may, and what it is left without is said.
+      - name: An ordinary user's program is confined
+        if: ${{ !cancelled() && matrix.target == '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem target -Recurse -Filter a_confined_program_has_what_it_is_given.exe | Select-Object -First 1
+          $at = 'C:\Users\Public\openkal-confined'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item $exe.FullName "$at\case.exe"
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser held -Password $password | Out-Null
+          Add-LocalGroupMember Users held
+          icacls $at /grant 'held:(OI)(CI)F' | Out-Null
+          $as = [pscredential]::new("$env:COMPUTERNAME\held", $password)
+          $run = Start-Process "$at\case.exe" -Credential $as -LoadUserProfile -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\out.txt" -RedirectStandardError "$at\err.txt"
+          Get-Content "$at\out.txt", "$at\err.txt"
+          if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +a_confined_program_has_what_it_is_given' "$at\out.txt")) { throw 'nothing was confined' }
 
       - name: This package's test runs, kept for the report
         if: always()
