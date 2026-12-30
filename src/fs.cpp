@@ -255,6 +255,7 @@ preopen* table(kal_uintptr* count) {
         g_drives_seen = now;
         ReleaseSRWLockExclusive(&g_table_lock);
     }
+    if (!opened && okw::confine::inside_a_container()) okw::confine::trace("table lent", okw::lent() ? 1 : 0);   // TEMPORARY
     if (!opened) {
         AcquireSRWLockExclusive(&g_table_lock);
         // What a starter granted another's process is that program's, which does not know of it.
@@ -792,7 +793,10 @@ int kal_fs_preopen(kal_uintptr index, kal_dir* out,
                    char* name_out, kal_uintptr name_cap, kal_uintptr* name_len) {
     kal_uintptr n = 0;
     preopen* t = table(&n);
-    if (index == 0 && okw::confine::inside_a_container()) { okw::confine::trace("preopens", n); okw::confine::trace("first handle", t[0].handle ? 1 : 0); }  // TEMPORARY
+    if (index == 0 && okw::confine::inside_a_container()) {   // TEMPORARY
+        okw::confine::trace("preopens", n);
+        for (kal_uintptr i = 0; i < n && i < 6; ++i) { char b[60]; kal_uintptr l = t[i].len < 40 ? t[i].len : 40; for (kal_uintptr c = 0; c < l; ++c) b[c] = t[i].name[c]; b[l] = 0; okw::confine::trace(b, t[i].handle != 0); }
+    }
     if (index >= n || out == nullptr) return kal_err_invalid;
     if (t[index].handle == 0) return kal_err_permission;
     *out = kal_dir{ t[index].handle };

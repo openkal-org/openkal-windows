@@ -1243,6 +1243,8 @@ int kal_process_spawn(const kal_spawn* how,
     // hands the program over.
     okw::confine::held held;
     if (confined) {
+        okw::confine::trace("grants", static_cast<unsigned long>(how->grant_count));   // TEMPORARY
+        for (kal_uintptr i = 0; i < how->grant_count && i < 6; ++i) { char b[60]; kal_uintptr l = how->grants[i].len < 40 ? how->grants[i].len : 40; for (kal_uintptr c = 0; c < l; ++c) b[c] = how->grants[i].name[c]; b[l] = 0; okw::confine::trace(b, 0); }
         if (const int rc = held.prepare(image, how->work, how->grants, how->grant_count, own_network); rc != kal_ok)
             return rc;
     }
