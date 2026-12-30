@@ -68,6 +68,8 @@ struct calls_t {
     BOOL (OKW_API* peek)(void*, HANDLE, UINT, UINT, UINT) = call<decltype(peek)>(L"user32.dll", "PeekMessageW");
     HANDLE (OKW_API* find_window)(LPCWSTR, LPCWSTR) = call<decltype(find_window)>(L"user32.dll", "FindWindowW");
     int (OKW_API* window_text)(HANDLE, LPWSTR, int) = call<decltype(window_text)>(L"user32.dll", "GetWindowTextW");
+    int (OKW_API* class_name)(HANDLE, LPWSTR, int) = call<decltype(class_name)>(L"user32.dll", "GetClassNameW");
+    HANDLE (OKW_API* console_window)() = call<decltype(console_window)>(L"kernel32.dll", "GetConsoleWindow");
     DWORD (OKW_API* window_owner)(HANDLE, DWORD*) = call<decltype(window_owner)>(L"user32.dll", "GetWindowThreadProcessId");
     BOOL (OKW_API* enum_windows)(BOOL (OKW_API*)(HANDLE, long long), long long) = call<decltype(enum_windows)>(L"user32.dll", "EnumWindows");
     DWORD (OKW_API* search_path)(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPWSTR, LPWSTR*) = call<decltype(search_path)>(L"kernel32.dll", "SearchPathW");
@@ -532,7 +534,7 @@ child tries{"tries", [](std::vector<std::string> a) {
         DWORD owner = 0;
         os().window_owner(window, &owner);
         r.say("!learn whose a window outside is", owner == pid_of_window_owner);
-        struct seen { int all = 0, others = 0, titled = 0; } s;
+        struct seen { int all = 0, others = 0, titled = 0; std::string which; } s;
         os().enum_windows([](HANDLE w, long long p) -> BOOL {
             auto& s = *reinterpret_cast<seen*>(p);
             DWORD owner = 0;
@@ -541,10 +543,17 @@ child tries{"tries", [](std::vector<std::string> a) {
             ++s.all;
             if (owner != 0 && owner != GetCurrentProcessId()) ++s.others;
             if (os().window_text(w, title, 64) > 0) ++s.titled;
+            if (s.all <= 4) {
+                wchar_t kind[64]{};
+                os().class_name(w, kind, 64);
+                s.which += " [class " + narrow(kind) + ", title " + narrow(title) + ", of " + std::to_string(owner)
+                         + (w == os().console_window() ? ", its console's" : "") + "]";
+            }
             return TRUE;
         }, reinterpret_cast<long long>(&s));
         r.say("!enumerate windows of other programs", s.others > 0);
-        r.say("?windows enumerated", std::to_string(s.all) + " of which " + std::to_string(s.others) + " of others, " + std::to_string(s.titled) + " titled");
+        r.say("?windows enumerated", std::to_string(s.all) + " of which " + std::to_string(s.others) + " of others, " + std::to_string(s.titled) + " titled"
+                                         + (s.all <= 4 ? s.which : std::string{}));
     }
 
     // Services of the system that start a program for whoever asks: the program would write outside.
