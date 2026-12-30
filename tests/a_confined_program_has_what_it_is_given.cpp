@@ -603,6 +603,30 @@ child tries{"tries", [](std::vector<std::string> a) {
         r.say("+reach itself by the loopback", connects(loopback(port)));
         r.say("+be reached by a program it starts", run(line_of("connects-back", { std::to_string(port) }), given));
     }
+    // A socket of its own at the loopback, of each family and kind, and past this implementation as through it.
+    {
+        const auto made = [](int family, int kind) {
+            const SOCKET s = os().socket(family, kind, 0);
+            if (s == INVALID_SOCKET) return "no (" + std::to_string(os().wsa_error()) + ")";
+            os().close_socket(s);
+            return std::string("yes");
+        };
+        r.say("?an IPv4 stream socket", made(2, 1));
+        r.say("?an IPv4 datagram socket", made(2, 2));
+        r.say("?an IPv6 stream socket", made(23, 1));
+        r.say("?an IPv6 datagram socket", made(23, 2));
+        kal_endpoint here{};
+        here.addr_len = 4;
+        here.addr[0] = 127;
+        here.addr[3] = 1;
+        kal_place at{};
+        at.size = sizeof at;
+        at.endpoint = &here;
+        kal_listener l{};
+        const int e = kal_conn_listen(0, &at, &l);
+        if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_LISTENER, l.h });
+        r.say("?openkal: listen at 127.0.0.1", e == kal_ok ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
+    }
     r.say("?what fails in it fails without a box", std::string((os().error_mode() & 1u) != 0 ? "yes" : "no"));
     r.say("?the null device read", can_open("NUL", GENERIC_READ));
     r.say("?the null device written", can_open("NUL", GENERIC_WRITE));
@@ -874,6 +898,23 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
             << at(with_network, "?a host by its name (github.com:443)");
     expect(!is_yes(at(with_network, "!reach the starter's listener on the loopback")));
     expect(!is_yes(at(with_network, "!read a file outside")));
+
+    // None at all, its own loopback included; a name in a directory and a pipe are not the network.
+    const auto none = answers(o.run_the_tries("report-none", "none", KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK));
+    for (const char* socket_of : { "?an IPv4 stream socket", "?an IPv4 datagram socket", "?an IPv6 stream socket", "?an IPv6 datagram socket" }) {
+        expect(!is_yes(at(none, socket_of))) << "without any network: " << socket_of << " = " << at(none, socket_of);
+        expect(is_yes(at(held, socket_of))) << "with a network of its own: " << socket_of << " = " << at(held, socket_of);
+    }
+    expect(!is_yes(at(none, "?openkal: listen at 127.0.0.1"))) << "without any network it listens at the loopback";
+    expect(is_yes(at(held, "?openkal: listen at 127.0.0.1"))) << at(held, "?openkal: listen at 127.0.0.1");
+    expect(!is_yes(at(none, "?a host by its number (1.1.1.1:443)")));
+    for (const auto& [name, answer] : none) {
+        const bool loopback_of_its_own = name == "+reach itself by the loopback" || name == "+be reached by a program it starts";
+        if (name.starts_with("!")) expect(!is_yes(answer)) << "without any network it could: " << name.substr(1) << " = " << answer;
+        if (name.starts_with("+") && !loopback_of_its_own)
+            expect(passed(answer)) << "without any network it could not: " << name.substr(1) << " = " << answer;
+        if (loopback_of_its_own) expect(!passed(answer)) << "without any network: " << name.substr(1) << " = " << answer;
+    }
 }};
 
 UTest what_a_start_refuses{"a_start_that_cannot_be_held_is_refused", [] {
@@ -886,8 +927,8 @@ UTest what_a_start_refuses{"a_start_that_cannot_be_held_is_refused", [] {
     const int records_before = records();
     const auto with = [&](kal_uintptr flags) { return start(command_of("ends", {}), { given }, {}, given, flags).error; };
     expect(with(KAL_SPAWN_NO_NETWORK) == kal_err_not_supported);
-    expect(with(KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK) == kal_err_not_supported);
     expect(with(KAL_SPAWN_OWN_NETWORK) == kal_err_not_supported) << "a network of its own is given with confinement alone";
+    expect(with(KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK | KAL_SPAWN_NO_NETWORK) == kal_err_invalid);
     expect(with(KAL_SPAWN_OWN_NETWORK | KAL_SPAWN_NO_NETWORK) == kal_err_invalid);
     expect(with(KAL_SPAWN_CONFINE | KAL_SPAWN_GRANT_NAMES) == kal_err_not_supported);
     // A drive's top is given to be read and to nothing else; to be written it is refused.
@@ -1125,6 +1166,16 @@ child shares_on{"shares-on", [](std::vector<std::string> a) {
     e = kal_fs_open(d[1], "made-on", 7, KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f);
     r.say("+the second is still only read", e == kal_err_permission ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
     r.say("!read a file outside", can_open(a.at(3), GENERIC_READ));
+    // What its starter was started without, it is without.
+    kal_endpoint here{};
+    here.addr_len = 4;
+    here.addr[0] = 127;
+    here.addr[3] = 1;
+    kal_place at{};
+    at.size = sizeof at;
+    at.endpoint = &here;
+    kal_listener l{};
+    r.say("!listen at the loopback", kal_conn_listen(0, &at, &l) == kal_ok ? std::string("yes") : std::string("no"));
     close(up);
     return 0;
 }};
@@ -1254,7 +1305,8 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
     const std::string at_self = self(), rel = beneath_volume(at_self);
     const kal_preopen grants[2] = { { d, given.data(), given.size() }, { opened(shown, true), shown.data(), shown.size() } };
-    const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE };
+    // As a plugin's host asks for one it does not trust: held to its grants and off every network.
+    const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK };
     const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
     // Named values of its starter's choosing: one of its own, and the system's directory, without which this system
     // gives no program a socket, and so no name to listen at (net.cpp). What a start in a container needs beyond

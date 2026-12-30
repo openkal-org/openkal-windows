@@ -14,6 +14,10 @@ bool inside_a_container();
 // Whether this program can hold one that it starts.
 bool available();
 
+// What of the network a confined program has: the caller's, but for the caller's loopback (KAL_SPAWN_CONFINE
+// alone); one of its own (KAL_SPAWN_OWN_NETWORK); none, its own loopback included (KAL_SPAWN_NO_NETWORK).
+enum class network { callers, own, none };
+
 // What one start is given: taken back by `~held' unless the program was handed over.
 struct start;
 class held {
@@ -26,7 +30,11 @@ public:
     // Before the program is made. `image' and `work' are the program's file and the directory it runs in, as they are
     // given to CreateProcessW; `grants' the directories it has, with their rights. Returns a kal_err value; on any
     // other than kal_ok nothing is left changed.
-    int prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, bool own_network);
+    int prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, network net);
+
+    // Whether the program is made in a container that does not have what every container has
+    // (PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY).
+    bool less_privileged();
 
     // What UpdateProcThreadAttribute takes for PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES.
     void* capabilities();

@@ -27,6 +27,7 @@
 #include "lent.h"
 #include "rights.h"
 #include <openkal/memory.h>
+#include <openkal/env.h>
 #include <openkal/random.h>
 
 namespace okw { bool node_identity(void* h, kal_u64 out[2]); }  // fs.cpp
@@ -60,6 +61,13 @@ sid copied(const void* from) {
     return s;
 }
 sid all_application_packages() { const DWORD p[] = { 2, 1 }; return made(15, p, 2); }
+sid all_restricted_application_packages() { const DWORD p[] = { 2, 2 }; return made(15, p, 2); }
+// `registryRead', which a less privileged container holds to read what an ordinary one reads of the registry: without
+// it sockets of every family and `cmd.exe' fail to start (measured on Windows Server 2022 and 2025).
+sid registry_read() {
+    const DWORD p[] = { 3, 1024, 1065365936u, 1281604716u, 3511738428u, 1654721687u, 432734479u, 3232135806u, 4053264122u, 3456934681u };
+    return made(15, p, 10);
+}
 sid internet_client()          { const DWORD p[] = { 3, 1 }; return made(15, p, 2); }
 sid private_networks()         { const DWORD p[] = { 3, 3 }; return made(15, p, 2); }
 // A capability of this implementation's own, held by every container it makes: what a rendezvous pipe names.
@@ -140,6 +148,27 @@ struct token_of {
     }
 };
 
+// Whether the program is a less privileged container's, as its token says it.
+bool made_less_privileged(HANDLE process) {
+    const token_of token(process);
+    alignas(8) unsigned char room[4096];
+    ULONG got = 0;
+    if (!token.h || NtQueryInformationToken(token.h, 39 /* TokenSecurityAttributes */, room, sizeof room, &got) < 0) return false;
+    struct attribute { okw::unicode_string name; unsigned short type, reserved; unsigned long flags, count; void* values; };
+    struct attributes { unsigned short version, reserved; unsigned long count; const attribute* first; };
+    const auto& all = *reinterpret_cast<const attributes*>(room);
+    static constexpr wchar_t kLess[] = L"WIN://NOALLAPPPKG";
+    constexpr okw_uptr n = sizeof kLess / sizeof(wchar_t) - 1;
+    for (unsigned long i = 0; i < all.count; ++i) {
+        const okw::unicode_string& name = all.first[i].name;
+        if (name.length != n * sizeof(wchar_t)) continue;
+        okw_uptr k = 0;
+        while (k < n && name.buffer[k] == kLess[k]) ++k;
+        if (k == n) return true;
+    }
+    return false;
+}
+
 // --- access lists ------------------------------------------------------------
 constexpr DWORD kRead     = 0x001200A9u;   // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
 constexpr DWORD kWrite    = 0x001301FFu;   // and writing, appending, deleting, a directory's entries; never its list or owner
@@ -192,11 +221,11 @@ struct descriptor {
 };
 bool names_an_identifier(unsigned char type) { return type == 0 || type == 1 || type == 9 || type == 10; }
 
-// Whether the list admits every container to `mask' by itself.
-bool admits(const descriptor& d, DWORD mask) {
+// Whether the list admits every container to `mask' by itself; `less', every less privileged one.
+bool admits(const descriptor& d, DWORD mask, bool less) {
     const unsigned char* acl = d.acl();
     if (acl == nullptr) return true;
-    const sid all = all_application_packages();
+    const sid all = less ? all_restricted_application_packages() : all_application_packages();
     DWORD given = 0;
     const unsigned char* ace = acl + 8;
     for (unsigned i = 0; i < word(acl + 4); ++i, ace += word(ace + 2))
@@ -474,6 +503,7 @@ struct start {
     entry*  entries;
     okw_u32 count, room;
     bool    recorded, profiled;
+    bool    less;    // made without what every container has
     sid     capability[3];
     capability_record capability_list[3];
     security_capabilities sc;
@@ -537,7 +567,7 @@ HANDLE null_device(DWORD access) {
 }
 
 // Gives one entry, or takes it back. Only what a program cannot do without is refused: a grant, the program's file.
-int apply(const sid& who, entry& e, bool give) {
+int apply(const sid& who, entry& e, bool give, bool less) {
     if (e.kind == kNothing) return kal_ok;
     if (tree(e.kind)) {
         const bool writable = e.kind == kTreeWrite;
@@ -562,7 +592,7 @@ int apply(const sid& who, entry& e, bool give) {
         if (!give || e.kind != kImage) return kal_ok;
         HANDLE look = at_path(e.path, READ_CONTROL_);
         descriptor d;
-        const bool is = look && d.read(look) && admits(d, mask);
+        const bool is = look && d.read(look) && admits(d, mask, less);
         if (look) CloseHandle(look);
         return is ? kal_ok : kal_err_permission;
     }
@@ -651,7 +681,7 @@ int leave_out_what_is_covered(start& s, grant_names& grants) {
             const bool told = okw::node_identity(there, found.at);
             if (!told || (found.at[0] == its_own.at[0] && found.at[1] == its_own.at[1])) { CloseHandle(there); continue; }
             descriptor d;
-            const bool anyway = d.read(there) && admits(d, kRead);
+            const bool anyway = d.read(there) && admits(d, kRead, s.less);
             CloseHandle(there);
             if (anyway) return kal_err_not_supported;
             if (earlier.entry_at == ~0u) continue;
@@ -682,7 +712,7 @@ kal_u64 started_at(HANDLE process) {
     return (static_cast<kal_u64>(made_at.dwHighDateTime) << 32) | made_at.dwLowDateTime;
 }
 
-bool write_record(const start& s) {
+bool write_record(const start& s, bool with_starter) {
     okw_uptr size = 24 + 68;
     for (okw_u32 i = 0; i < s.count; ++i) size += 8 + ((s.entries[i].len * 2 + 3) & ~okw_uptr{3});
     bytes out;
@@ -691,7 +721,7 @@ bool write_record(const start& s) {
     for (okw_uptr i = 0; i < size; ++i) p[i] = 0;
     const kal_u64 mine = started_at(GetCurrentProcess());
     put32(p, kRecordOfThisForm);
-    put32(p + 4, GetCurrentProcessId());
+    put32(p + 4, with_starter ? GetCurrentProcessId() : 0);
     put32(p + 8, static_cast<DWORD>(mine));
     put32(p + 12, static_cast<DWORD>(mine >> 32));
     put32(p + 16, s.count);
@@ -718,6 +748,23 @@ void erase_record(const wchar_t* name) {
     calls().delete_key(current_user(), key);
 }
 
+// Whether the folder this system made for the profile `name' is still there.
+bool folder_left(const wchar_t* name) {
+    char local[1024];
+    const kal_intptr n = kal_env_var("LOCALAPPDATA", 12, local, sizeof local);
+    if (n <= 0 || n >= static_cast<kal_intptr>(sizeof local)) return false;
+    wchar_t at[1200];
+    int k = MultiByteToWideChar(CP_UTF8, 0, local, static_cast<int>(n), at, 1100);
+    if (k <= 0) return false;
+    for (const wchar_t* p = L"\\Packages\\"; *p; ++p) at[k++] = *p;
+    for (const wchar_t* p = name; *p && k < 1199; ++p) at[k++] = *p;
+    at[k] = 0;
+    HANDLE there = at_path(at, FILE_READ_ATTRIBUTES);
+    if (there == nullptr) return false;
+    CloseHandle(there);
+    return true;
+}
+
 // Everything a start was given, taken back, and the start with it.
 void release_entries(start& s) {
     for (okw_u32 i = 0; i < s.count; ++i) {
@@ -730,10 +777,15 @@ void release_entries(start& s) {
     s.count = s.room = 0;
 }
 void take_back(start& s) {
-    for (okw_u32 i = s.count; i-- > 0;) apply(s.who, s.entries[i], false);
-    if (s.profiled) calls().delete_profile(s.name);
-    if (s.recorded) erase_record(s.name);
+    for (okw_u32 i = s.count; i-- > 0;) apply(s.who, s.entries[i], false, s.less);
+    // A FOLDER THAT COULD NOT BE REMOVED IS A LATER START'S TO REMOVE: another program still holds a file of it, the
+    // memory this one's program handed out, and Windows Server removes no file that is held. The record stays, with
+    // nothing given and no starter, and the next confined start removes the profile again, as this system's
+    // documentation asks of a removal that failed.
+    bool left = false;
+    if (s.profiled) left = calls().delete_profile(s.name) < 0 || folder_left(s.name);
     release_entries(s);
+    if (s.recorded && !(left && write_record(s, false))) erase_record(s.name);
     if (s.job) CloseHandle(s.job);
     s.job = nullptr;
 }
@@ -948,7 +1000,9 @@ held::~held() {
 void* held::capabilities() { return &s_->sc; }
 unsigned long long held::capabilities_size() { return sizeof(security_capabilities); }
 
-int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, bool own_network) {
+bool held::less_privileged() { return s_ != nullptr && s_->less; }
+
+int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, network net) {
     if (!available() || !every_volume_records_lists()) return kal_err_not_supported;
     s_ = static_cast<start*>(kal_alloc(sizeof(start), alignof(start)));
     if (!s_) return kal_err_no_memory;
@@ -972,9 +1026,14 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
     calls().free_sid(derived);
 
     // The caller's network, where the start asks none of its own: what a program of this system holds as capabilities.
+    // NONE AT ALL, THE LOOPBACK INCLUDED, is a less privileged container with no capability of a network: the
+    // system's socket device refuses it an IPv4 or IPv6 socket of either kind, asked of it past Winsock too
+    // (measured on Windows Server 2022, 2025 and Windows 11 Arm), and lets it make a local one.
     DWORD caps = 0;
     s.capability[caps++] = rendezvous_capability();
-    if (!own_network) {
+    s.less = net == network::none;
+    if (s.less) s.capability[caps++] = registry_read();
+    if (net == network::callers) {
         s.capability[caps++] = internet_client();
         s.capability[caps++] = private_networks();
     }
@@ -1014,7 +1073,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
             // A directory whose list this program may not change is given where every container has it already.
             HANDLE look = reopened(dir, READ_CONTROL_);
             descriptor d;
-            const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead);
+            const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead, s.less);
             if (look) CloseHandle(look);
             if (!is) return kal_err_permission;
             continue;
@@ -1055,19 +1114,19 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
     // The null device, where no container is admitted to it by the system's own list.
     if (HANDLE h = null_device(READ_CONTROL_)) {
         descriptor d;
-        const bool open_already = d.read(h) && admits(d, kDevice);
+        const bool open_already = d.read(h) && admits(d, kDevice, s.less);
         CloseHandle(h);
         if (!open_already && !add(s, kNullDevice, nullptr, 0)) return kal_err_no_memory;
     }
 
     s.recorded = true;    // from here what is left of it is removed with the rest
-    if (!write_record(s)) return kal_err_not_supported;
+    if (!write_record(s, true)) return kal_err_not_supported;
     void* registered = nullptr;
     if (calls().create_profile(s.name, s.name, L"a program openkal started", nullptr, 0, &registered) < 0) return kal_err_not_supported;
     if (registered) calls().free_sid(registered);
     s.profiled = true;
     for (okw_u32 i = 0; i < s.count; ++i)
-        if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) return rc;
+        if (const int rc = apply(s.who, s.entries[i], true, s.less); rc != kal_ok) return rc;
     for (okw_u32 i = 0; i < trees; ++i) {
         const entry& part = s.entries[i];
         if (part.kind != kTreeRead) continue;
@@ -1099,6 +1158,9 @@ int held::enter(HANDLE process) {
         if (!limited || !SetInformationJobObject(s.job, 4, &limits, sizeof limits) || !AssignProcessToJobObject(s.job, process))
             return okw::translate_win32(why);
     }
+    // A system that does not know the start's word for a less privileged container makes an ordinary one, which
+    // has its own loopback: what was asked is looked for in the program's token, before it runs.
+    if (s.less && !made_less_privileged(process)) return kal_err_not_supported;
     s.pid = GetProcessId(process);
     // IT PUTS NO BOX ON THE PERSON'S DESKTOP. A program that cannot start in a container is reported by this system
     // with a box that waits for a person, which every program of the session then sees by its title, another confined

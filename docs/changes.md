@@ -8,10 +8,18 @@ Newest first, as the README kept them before it was shortened; the README states
   rights, its own file, and what this system starts a program with. It reaches no program outside its start and has none of the
   system's services start one. Claimed: `KAL_PROCESS_PROP_CONFINE`, `KAL_PROCESS_PROP_CONFINE_PROGRAMS`.
 - **A network of its own** (`KAL_SPAWN_OWN_NETWORK`), with confinement: the container without capabilities.
-  `KAL_PROCESS_PROP_OWN_NETWORK`. Without the flag a confined program has the caller's network but for the caller's loopback.
+  `KAL_PROCESS_PROP_OWN_NETWORK`.
+- **No network at all** (`KAL_SPAWN_NO_NETWORK`), with confinement: a less privileged container, which the system refuses every
+  IPv4 and IPv6 socket, the loopback's included. `KAL_PROCESS_PROP_NO_NETWORK`. Without either flag a confined program has the
+  caller's network but for the caller's loopback.
 - A confined start is refused while a volume that records no access lists has a letter or a directory, of a writable drive's top,
-  and of a directory whose list this user may not change and that containers do not have. Grants at names and no network at all
-  stay refused.
+  and of a directory whose list this user may not change and that containers do not have. Grants at names stay refused.
+- A later grant covers its name in an earlier one (clause 7.27, rule 1): that part is not walked for the earlier grant, a read-only
+  grant within a writable one is held in place, and a start where the part admits every container is refused.
+- What is sent to a program in a container is put into it, from the first message: a sender knows such a receiver from the pair it
+  made, the end it gave at a start or in a message, and the connector it accepted.
+- A program started from within a container with no grants of its own is given its starter's, at the same names.
+- A confined start whose caller states the program's named values has `LOCALAPPDATA`, `TEMP` and `TMP` supplied.
 - A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
   among the container's own names. A path is named there also where the system does not tell its drive's letter.
 

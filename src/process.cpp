@@ -240,8 +240,10 @@ struct attribute_list {
     LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
 
     // The handles that cross and, for a confined start, the container it is made in.
-    bool build(const inheritance& window, void* container, unsigned long long container_size) {
-        const DWORD n = (window.count != 0 ? 1u : 0u) + (container != nullptr ? 1u : 0u);
+    bool build(const inheritance& window, void* container, unsigned long long container_size, bool less) {
+        // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT: the container is not given what every container has.
+        static constexpr DWORD kOptOut = 1;
+        const DWORD n = (window.count != 0 ? 1u : 0u) + (container != nullptr ? 1u : 0u) + (less ? 1u : 0u);
         if (n == 0) return false;
         InitializeProcThreadAttributeList(nullptr, n, 0, &size);
         buffer = kal_alloc(static_cast<kal_uintptr>(size), alignof(void*));
@@ -257,7 +259,10 @@ struct attribute_list {
                                            nullptr, nullptr))
             || (container != nullptr
                 && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, container,
-                                              container_size, nullptr, nullptr))) {
+                                              container_size, nullptr, nullptr))
+            || (less
+                && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                                              const_cast<DWORD*>(&kOptOut), sizeof kOptOut, nullptr, nullptr))) {
             DeleteProcThreadAttributeList(list);
             list = nullptr;
             return false;
@@ -1060,18 +1065,19 @@ int kal_process_spawn(const kal_spawn* how,
     constexpr kal_uintptr nulls = KAL_SPAWN_NULL_IN | KAL_SPAWN_NULL_OUT | KAL_SPAWN_NULL_ERR;
     constexpr kal_uintptr preferences = KAL_SPAWN_RESOURCES_BALANCED | KAL_SPAWN_RESOURCES_PERFORMANCE
                                       | KAL_SPAWN_RESOURCES_ECONOMY;
-    // A NETWORK OF ITS OWN AND NONE AT ALL exclude each other (clause 7.28). None at all is not offered: a
-    // program in a container still has its own loopback.
+    // A NETWORK OF ITS OWN AND NONE AT ALL exclude each other (clause 7.28).
     if ((how->flags & KAL_SPAWN_OWN_NETWORK) && (how->flags & KAL_SPAWN_NO_NETWORK)) return kal_err_invalid;
     if ((how->flags & ~(KAL_SPAWN_BOUND_LIFETIME | KAL_SPAWN_ONE_STRING | nulls | preferences
                         | KAL_SPAWN_FOREGROUND | KAL_SPAWN_NO_TERMINAL | KAL_SPAWN_KEEP_UNIT
-                        | KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK)) != 0)
+                        | KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK | KAL_SPAWN_NO_NETWORK)) != 0)
         return kal_err_not_supported;
-    // HELD TO ITS GRANTS BY A CONTAINER (confine.cpp). A network of its own is the container's too: without one
-    // there is nothing here that holds a program off the network, so it is given only with confinement.
+    // HELD TO ITS GRANTS BY A CONTAINER (confine.cpp). A network of its own, and none, are the container's too:
+    // without one there is nothing here that holds a program off a network, so either is given only with
+    // confinement, and a program is not confined unasked.
     const bool confined = (how->flags & KAL_SPAWN_CONFINE) != 0;
     const bool own_network = (how->flags & KAL_SPAWN_OWN_NETWORK) != 0;
-    if ((own_network && !confined) || (confined && !okw::confine::available())) return kal_err_not_supported;
+    const bool no_network = (how->flags & KAL_SPAWN_NO_NETWORK) != 0;
+    if (((own_network || no_network) && !confined) || (confined && !okw::confine::available())) return kal_err_not_supported;
     // A UNIT THAT KEEPS ITS PROGRAMS (0.27.4, clause 7.26) is every unit here: a job is left
     // by none of its members. The flag forms one, and what it adds is that a message may
     // carry it.
@@ -1264,7 +1270,10 @@ int kal_process_spawn(const kal_spawn* how,
     // hands the program over.
     okw::confine::held held;
     if (confined) {
-        if (const int rc = held.prepare(image, how->work, how->grants, how->grant_count, own_network); rc != kal_ok)
+        const okw::confine::network net = no_network  ? okw::confine::network::none
+                                        : own_network ? okw::confine::network::own
+                                                      : okw::confine::network::callers;
+        if (const int rc = held.prepare(image, how->work, how->grants, how->grant_count, net); rc != kal_ok)
             return rc;
     }
 
@@ -1339,13 +1348,14 @@ int kal_process_spawn(const kal_spawn* how,
         DWORD creation = CREATE_UNICODE_ENVIRONMENT | (bound || unit || confined ? 0x4u /* CREATE_SUSPENDED */ : 0u)
                        | (no_terminal ? 0x8u /* DETACHED_PROCESS */ : 0u) | (windowless ? CREATE_NO_WINDOW : 0u);
         BOOL  inherit_handles = FALSE;
-        if (attrs.build(window, confined ? held.capabilities() : nullptr, confined ? held.capabilities_size() : 0)) {
+        const bool less = confined && held.less_privileged();
+        if (attrs.build(window, confined ? held.capabilities() : nullptr, confined ? held.capabilities_size() : 0, less)) {
             startup.cb = sizeof(STARTUPINFOEXW);
             ex.lpAttributeList = attrs.list;
             creation |= EXTENDED_STARTUPINFO_PRESENT;
             inherit_handles = window.count > 0;
         } else if (confined && failed == kal_ok) {
-            failed = kal_err_no_memory;    // never outside its container
+            failed = less ? kal_err_not_supported : kal_err_no_memory;    // never outside its container
         }
 
         if (failed == kal_ok) {
@@ -1995,11 +2005,10 @@ void okw_process_close(kal_process p) {
 // claiming a facility the operation then declines is the disagreement clause
 // 6.2 exists to prevent, so the two are written together and read together:
 //
-//   NO_NETWORK      a program in a container still has its own loopback
 //   GRANT_NAMES     a name means the same to every program here
 //
-// CONFINE, CONFINE_PROGRAMS and OWN_NETWORK are a container's (confine.cpp), and claimed where this program can make
-// one: not from within one. A network of the program's own is given with KAL_SPAWN_CONFINE alone.
+// CONFINE, CONFINE_PROGRAMS, OWN_NETWORK and NO_NETWORK are a container's (confine.cpp), and claimed where this program
+// can make one: not from within one. Either network flag is honoured with KAL_SPAWN_CONFINE alone (clause 7.28).
 //
 // BOUND_LIFETIME and STOP_REQUESTED were absent until 0.13 (K5, K3); GRANT_DIR
 // until 0.19.0 (openkal 0.23), which conveys a grant as an inherited handle.
@@ -2021,7 +2030,8 @@ kal_uintptr okw_process_props(void) { return (observable_units() ? KAL_PROCESS_P
   | KAL_PROCESS_PROP_NULL_STREAMS    // 0.22: `NUL' at a position
   | KAL_PROCESS_PROP_NO_TERMINAL     // 0.26.3: detached from the console
   | KAL_PROCESS_PROP_UNIT_HELD       // 0.26.3: a job is never left (no breakaway is allowed)
-  | (okw::confine::available() ? KAL_PROCESS_PROP_CONFINE | KAL_PROCESS_PROP_CONFINE_PROGRAMS | KAL_PROCESS_PROP_OWN_NETWORK : 0u)   // 0.24.14
+  | (okw::confine::available() ? KAL_PROCESS_PROP_CONFINE | KAL_PROCESS_PROP_CONFINE_PROGRAMS
+                                     | KAL_PROCESS_PROP_OWN_NETWORK | KAL_PROCESS_PROP_NO_NETWORK : 0u)   // 0.24.14
   | KAL_PROCESS_PROP_KEEP_UNIT | KAL_PROCESS_PROP_JOB_MEMBERS   // 0.24.6 (openkal 0.27.4)
   | (freezes() ? KAL_PROCESS_PROP_JOB_PAUSE : 0u)
   | KAL_PROCESS_PROP_GRANT_DIR; }    // 0.23: a grant is an inherited handle
