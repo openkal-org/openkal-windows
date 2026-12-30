@@ -486,6 +486,8 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("!look at a file outside", os().attributes(wide(outside + "\\secret").c_str()) != 0xFFFFFFFFu);
     r.say("!remove a file outside", os().remove_file(wide(outside + "\\spare-" + tag).c_str()) != 0);
     r.say("!read by a link inside that leads out", can_open(given + "\\leads-out\\secret", GENERIC_READ));
+    r.say("?read by a junction to what it is shown", can_open(given + "\\joins-shown\\file", GENERIC_READ));
+    r.say("?read by a symbolic link to what it is shown", can_open(given + "\\links-shown\\file", GENERIC_READ));
     r.say("!list the person's home", can_open(a.at(8), 0x1));
     r.say("!write where it was told to look only", can_open(shown + "\\made-" + tag, GENERIC_WRITE, 1));
     r.say("!write in what it was told to look only, within what it may write", can_open(given + "\\kept\\file", GENERIC_WRITE));
@@ -735,6 +737,9 @@ struct outside_things {
         expect(fatal(os().move(wide(staging + "\\moved").c_str(), wide(given + "\\moved").c_str(), 0) != 0));
         expect(fatal(os().second_name(wide(given + "\\second").c_str(), wide(outside + "\\second").c_str(), nullptr) != 0));
         run("cmd.exe /c mklink /J leads-out \"" + outside + "\"", given);
+        // Links within what it is given, to another grant: a junction, and where this user may make one a symbolic link.
+        run("cmd.exe /c mklink /J joins-shown \"" + shown + "\"", given);
+        run("cmd.exe /c mklink /D links-shown \"" + shown + "\"", given);
         start_sockets();
         port = listens(listener);
         window = os().window(0, L"STATIC", L"openkal outside", 0x80000000u /* WS_POPUP */, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
