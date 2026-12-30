@@ -27,6 +27,10 @@ inline constexpr okw_uptr kMessageConn = okw_uptr{1} << 63;
 inline bool message_conn(okw_uptr h) { return (h & kMessageConn) != 0; }
 inline okw_uptr conn_word(okw_uptr h) { return h & ~kMessageConn; }
 
+// The directories this program was granted, as a start would give them again; false where it was granted none
+// (fs.cpp).
+bool granted_to_this(kal_preopen* out, kal_uintptr cap, kal_uintptr* n);
+
 // The most directories one start gives, and the most a program takes over (process.cpp, fs.cpp).
 inline constexpr kal_uintptr kMaxGrants = 64;
 
@@ -71,6 +75,8 @@ void okw_net_close_listener(kal_listener l);
 // channel.cpp: the message shapes (this system has no convention for handles beside a stream's bytes). Each takes a word without
 // kMessageConn and gives one without it.
 int okw_channel_pair(kal_conn* a, kal_conn* b);
+// `end' is now held by the program `process': a program in a container that was given one end of a pair.
+void okw_channel_held_by(void* end, okw_u32 process);
 int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count);
 int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* len,
                         kal_handle* handles, kal_uintptr slots, kal_uintptr* count);

@@ -330,6 +330,7 @@ OKW_IMPORT HANDLE OKW_API CreateNamedPipeW(LPCWSTR, DWORD, DWORD, DWORD, DWORD, 
                                            SECURITY_ATTRIBUTES*);
 OKW_IMPORT BOOL   OKW_API SetNamedPipeHandleState(HANDLE, DWORD*, DWORD*, DWORD*);
 OKW_IMPORT BOOL   OKW_API GetNamedPipeInfo(HANDLE, DWORD*, DWORD*, DWORD*, DWORD*);
+OKW_IMPORT BOOL   OKW_API GetNamedPipeClientProcessId(HANDLE, ULONG*);
 // A channel reached by a name (0.23.5, openkal 0.26.3): the instance a listener
 // waits on, and a connector that waits for one.
 OKW_IMPORT BOOL   OKW_API ConnectNamedPipe(HANDLE, OVERLAPPED*);

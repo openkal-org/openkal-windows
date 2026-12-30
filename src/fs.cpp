@@ -722,6 +722,17 @@ void* open_named(okw_uptr w) {
     return h == INVALID_HANDLE_VALUE ? nullptr : h;
 }
 
+bool granted_to_this(kal_preopen* out, kal_uintptr cap, kal_uintptr* n) {
+    kal_uintptr used = 0, k = 0;
+    preopen* t = table(&used);
+    if (!g_granted) return false;
+    for (kal_uintptr i = 0; i < used && k < cap; ++i)
+        if (t[i].handle != 0 && unpack(t[i].handle) != nullptr)
+            out[k++] = kal_preopen{ kal_dir{ t[i].handle }, t[i].name, t[i].len };
+    *n = k;
+    return true;
+}
+
 // What an open node is, as an enquiry about it says.
 int kind_of_open_node(void* h, kal_node_info* out) { return fill(h, KAL_INFO_KIND, out); }
 

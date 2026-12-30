@@ -168,6 +168,21 @@ void spoke(kal_conn c, kal_u32 process) {
     if (okw::within_bound(pipe)) okw::atomic::store(&speakers()[okw::slot_of(pipe)], static_cast<long long>((c.h & kGenerationBits) | process));
 }
 
+// THE OTHER END OF A PAIR MADE HERE, so that a program given that end is known before it speaks (0.24.14). A
+// program in a container opens no program outside it, so what it is sent has to be put into it from the first
+// message: a plugin is told what to listen on by the program that started it, and has said nothing by then. The
+// word of each end is kept at the place of the other, and both have to be current for either to be believed.
+volatile long long* partners() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+void paired(kal_conn a, kal_conn b) {
+    HANDLE x = okw::unpack(a.h), y = okw::unpack(b.h);
+    if (!okw::within_bound(x) || !okw::within_bound(y)) return;
+    okw::atomic::store(&partners()[okw::slot_of(x)], static_cast<long long>(b.h));
+    okw::atomic::store(&partners()[okw::slot_of(y)], static_cast<long long>(a.h));
+}
+
 // The program at the other end where the handles have to be put into it, or null. The caller closes it.
 HANDLE placed_into(kal_conn c, kal_u32* id) {
     HANDLE pipe = okw::unpack(c.h);
@@ -250,7 +265,18 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
     }
     *a = kal_conn{ okw::pack(server) };
     *b = kal_conn{ okw::pack(client) };
+    paired(*a, *b);
     return kal_ok;
+}
+
+// `process' now holds `end'; where that is one of a pair of this program's, it is who the other one reaches.
+void okw_channel_held_by(void* end, okw_u32 process) {
+    if (process == 0 || !okw::within_bound(end)) return;
+    const auto other = static_cast<kal_uintptr>(okw::atomic::load(&partners()[okw::slot_of(end)]));
+    HANDLE theirs = okw::unpack(other);
+    if (theirs == nullptr || !okw::within_bound(theirs)) return;
+    if (okw::unpack(static_cast<kal_uintptr>(okw::atomic::load(&partners()[okw::slot_of(theirs)]))) != end) return;
+    spoke(kal_conn{ other }, process);
 }
 
 // THE MESSAGE AS THE PIPE TAKES IT, with a copy of each handle for its receiver to take. Until it is sent the
@@ -299,6 +325,9 @@ int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const ka
         put_u32(out->bytes + kHead + i * kEntry, words[i]);
         put_u64(out->bytes + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copy));
         put_u32(out->bytes, static_cast<kal_u32>(i + 1) | placed);
+        if (out->into && (handles[i].kind == KAL_KIND_CONN || handles[i].kind == KAL_KIND_STREAM
+                          || handles[i].kind == KAL_KIND_STREAM_OWNED))
+            okw_channel_held_by(sources[i], receiver);
     }
     const auto* from = static_cast<const unsigned char*>(bytes);
     for (kal_uintptr i = 0; i < len; ++i) out->bytes[head + i] = from[i];
@@ -385,6 +414,8 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
             break;
         }
         handles[i] = kal_handle{ kind_received(word & kKindMask), h };
+        // Whoever sends a connection has most often made it, and holds the other end.
+        if (!placed && (word & kKindMask) == KAL_KIND_CONN) spoke(kal_conn{ okw::conn_word(h) }, get_u32(head + 4));
     }
     CloseHandle(sender);
     return rc;
@@ -551,6 +582,9 @@ int okw_channel_accepted(kal_listener lh, kal_conn* out) {
         CloseHandle(accepted);
         return kal_err_no_memory;
     }
+    // Who connected, so that one in a container can be handed a handle before it has sent anything.
+    ULONG connector = 0;
+    if (GetNamedPipeClientProcessId(accepted, &connector)) spoke(*out, static_cast<kal_u32>(connector));
     return kal_ok;
 }
 

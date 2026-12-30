@@ -52,6 +52,7 @@ GetLogicalDriveStringsW
 GetLogicalDrives
 GetLogicalProcessorInformationEx
 GetModuleFileNameW
+GetNamedPipeClientProcessId
 GetNamedPipeInfo
 GetNumberOfConsoleInputEvents
 GetOverlappedResult

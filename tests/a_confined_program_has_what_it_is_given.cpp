@@ -10,6 +10,7 @@
 #include <openkal/conn.h>
 #include <openkal/env.h>
 #include <openkal/fs.h>
+#include <openkal/map.h>
 #include <openkal/process.h>
 #include <openkal/stream.h>
 #include <openkal/time.h>
@@ -992,6 +993,298 @@ UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs",
     }
     const std::string left = left_after(before, s.top);
     expect(left.find("S-1-15-2-") == std::string::npos) << "lists left changed:" << left;
+}};
+
+namespace {
+
+// --- what a confined program and another hand each other ---------------------
+constexpr kal_uintptr kMessages = KAL_CONN_MESSAGE | KAL_CONN_HANDLES;
+constexpr kal_uintptr kMemory = 65536;
+
+bool sends(kal_conn c, std::string text, std::vector<kal_handle> handles = {}) {
+    kal_message m{ sizeof(kal_message), text.data(), text.size(), handles.data(), handles.size() };
+    kal_uintptr sent = 0;
+    return kal_conn_send(c, &m, &sent) == kal_ok;
+}
+// The next message's text, with its handles in `handles'; "(kal N)" where none was received.
+std::string receives(kal_conn c, std::vector<kal_handle>& handles) {
+    char text[256];
+    kal_handle got[4];
+    kal_message m{ sizeof(kal_message), text, sizeof text, got, 4 };
+    const int e = kal_conn_recv(c, &m);
+    handles.clear();
+    if (e != kal_ok) return "(kal " + std::to_string(e) + ")";
+    handles.assign(got, got + m.count);
+    return std::string(text, m.len);
+}
+// Memory of a file with no name, as clause 7.23 has one program hand it to another: the file and what it is mapped at.
+struct memory {
+    kal_file file{};
+    char*    at = nullptr;
+    memory() = default;
+    memory(const memory&) = delete;
+    bool map(kal_file f) {
+        file = f;
+        void* region = nullptr;
+        if (kal_map_file(f, 0, kMemory, KAL_MAP_WRITE | KAL_MAP_SHARED, &region) != kal_ok) return false;
+        at = static_cast<char*>(region);
+        return true;
+    }
+    bool make(const std::string& text) {
+        kal_file f{};
+        if (kal_fs_open(kal_dir{}, "", 0, KAL_OPEN_READ | KAL_OPEN_WRITE | KAL_OPEN_ANONYMOUS, &f) != kal_ok) return false;
+        if (kal_fs_truncate(f, kMemory) != kal_ok || !map(f)) return false;
+        put(text);
+        return true;
+    }
+    void put(const std::string& text, std::size_t where = 0) { std::memcpy(at + where, text.c_str(), text.size() + 1); }
+    std::string read(std::size_t where = 0) const { return at ? std::string(at + where) : std::string("(not mapped)"); }
+    kal_handle handle() const { return kal_handle{ KAL_KIND_FILE, file.h }; }
+    void release() {
+        if (at) kal_map_release(at, kMemory), at = nullptr;
+        if (file.h) kal_close(handle()), file.h = 0;
+    }
+    ~memory() { release(); }
+};
+// The memory a message brought: what stands in it, and `answer' written where its maker looks.
+std::string taken(const std::string& text, const std::vector<kal_handle>& handles, memory& m, const std::string& answer = {}) {
+    if (handles.empty() || handles[0].kind != KAL_KIND_FILE) return "no memory with " + text;
+    if (!m.map(kal_file{ handles[0].h })) return "not mapped, with " + text;
+    const std::string said = m.read();
+    if (!answer.empty()) m.put(answer, 1024);
+    return said;
+}
+kal_handle connection(kal_conn c) { return kal_handle{ KAL_KIND_CONN, c.h }; }
+void close(kal_conn c) { kal_close(connection(c)); }
+
+// This program's copy in the directory `d', started by a program that was itself confined: no grants of its own.
+int starts_the_copy(kal_dir d, const std::vector<std::string>& command, kal_conn given_end, kal_process& p) {
+    std::vector<const char*> words;
+    std::vector<kal_uintptr> lens;
+    for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+    const kal_spawn how{ d, d, nullptr, nullptr, 0, 0 };
+    const kal_stream end = kal_stream_of(connection(given_end));
+    const kal_spawn_streams streams{ end, kal_stderr(), kal_stderr() };
+    return kal_process_spawn(&how, "copy.exe", 8, words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &p);
+}
+
+}  // namespace
+
+child shares_on{"shares-on", [](std::vector<std::string> a) {
+    // <where to report> <the name of the starter's first preopen> <of its second> <a file outside>
+    notes r{ a.at(0), {} };
+    kal_conn up{};
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    std::vector<kal_handle> handles;
+    memory from, mine;
+    std::string text = receives(up, handles);
+    r.say("+memory from the program that started it", taken(text, handles, from, "the grandchild was here") == "from the child"
+                                                        ? std::string("yes") : "no: " + text);
+    r.say("+memory to the program that started it", mine.make("from the grandchild") && sends(up, "mine", { mine.handle() }));
+    text = receives(up, handles);   // until it has been read
+
+    std::string names;
+    kal_dir d[3]{};
+    for (kal_uintptr i = 0; i < kal_fs_preopen_count(); ++i) {
+        kal_dir one{};
+        char name[1024];
+        kal_uintptr len = 0;
+        const int e = kal_fs_preopen(i, &one, name, sizeof name, &len);
+        names += e == kal_ok ? std::string(name, len) + ";" : "(refused " + std::to_string(e) + ");";
+        if (i < 3) d[i] = one;
+    }
+    r.say("?its preopens", names);
+    r.say("+its starter's directories at the same names, and no other", names == a.at(1) + ";" + a.at(2) + ";");
+    kal_file f{};
+    int e = kal_fs_open(d[0], "file", 4, KAL_OPEN_READ, &f);
+    if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+    r.say("+read in the first", e == kal_ok);
+    e = kal_fs_open(d[0], "made-on", 7, KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f);
+    if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+    r.say("+write in the first", e == kal_ok);
+    e = kal_fs_open(d[1], "file", 4, KAL_OPEN_READ, &f);
+    if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+    r.say("+read in the second", e == kal_ok);
+    e = kal_fs_open(d[1], "made-on", 7, KAL_OPEN_WRITE | KAL_OPEN_CREATE, &f);
+    r.say("+the second is still only read", e == kal_err_permission ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
+    r.say("!read a file outside", can_open(a.at(3), GENERIC_READ));
+    close(up);
+    return 0;
+}};
+
+child shares{"shares", [](std::vector<std::string> a) {
+    // <the name its report has> <the listener's name> <the second grant's name> <a file outside>
+    kal_dir d{};
+    char name[1024];
+    kal_uintptr len = 0;
+    if (kal_fs_preopen(0, &d, name, sizeof name, &len) != kal_ok) return 1;
+    const std::string given(name, len);
+    notes r{ given + "\\" + a.at(0), {} };
+
+    // The connection its starter gave it as its input: what comes over it comes before this program has said anything.
+    kal_conn boot{};
+    if (const int e = kal_conn_adopt(kal_stdin(), kMessages, &boot); e != kal_ok) return 2;
+    std::vector<kal_handle> handles;
+    std::string text = receives(boot, handles);
+    memory first;
+    r.say("+memory with the first message of all", handles.size() == 2 && taken(text, handles, first, "the child saw it") == "from the host"
+                                                    ? std::string("yes") : "no: " + text + " " + std::to_string(handles.size()));
+    if (handles.size() != 2 || handles[1].kind != KAL_KIND_CONN) return 3;
+    const kal_conn control{ handles[1].h };
+
+    // Its own memory and a connection of its own, to the starter.
+    memory second;
+    kal_conn mine{}, theirs{};
+    r.say("+memory of its own", second.make("from the confined program"));
+    r.say("+a pair of its own", kal_conn_pair(kMessages, &mine, &theirs) == kal_ok);
+    r.say("+hand its memory and an end of its pair outside", sends(control, "mine", { second.handle(), connection(theirs) }));
+    close(theirs);
+    memory third;
+    text = receives(mine, handles);
+    r.say("+memory over a connection it made", taken(text, handles, third, "seen") == "over the child's connection" ? std::string("yes") : "no: " + text);
+
+    // A connection its starter made afterwards, and speaks over first.
+    text = receives(control, handles);
+    if (handles.size() != 1 || handles[0].kind != KAL_KIND_CONN) { r.say("+a connection its starter made", "no: " + text); return 4; }
+    const kal_conn later{ handles[0].h };
+    memory fourth;
+    text = receives(later, handles);
+    r.say("+memory over a connection its starter made", taken(text, handles, fourth, "seen") == "over the host's connection" ? std::string("yes") : "no: " + text);
+    r.say("+answer on it", sends(later, "seen"));
+    r.say("+what its starter wrote in that memory afterwards", receives(control, handles) == "written" && second.read(1024) == "the host saw it");
+
+    // A connection to a listener of its starter's, on which it says nothing before it is handed memory.
+    kal_place at{};
+    at.size = sizeof at;
+    at.dir = d;
+    at.name = a.at(1).data();
+    at.len = a.at(1).size();
+    kal_conn reached{};
+    const int e = kal_timeout_conn_open(kMessages, &at, 10 * kSecond, &reached);
+    memory fifth;
+    text = e == kal_ok ? receives(reached, handles) : "(open " + std::to_string(e) + ")";
+    r.say("+memory over a connection to a listener", e == kal_ok && taken(text, handles, fifth, "seen") == "over a listener" ? std::string("yes") : "no: " + text);
+    if (e == kal_ok) sends(reached, "seen");
+
+    // And the program it starts, with no grants of its own.
+    kal_conn near{}, far{};
+    if (kal_conn_pair(kMessages, &near, &far) != kal_ok) return 5;
+    kal_process p{};
+    const std::string second_name = a.at(2);
+    const int started_it = starts_the_copy(d, command_of("shares-on", { given + "\\grand", given, second_name, a.at(3) }), far, p);
+    close(far);
+    r.say("+start a program with a connection", started_it == kal_ok ? std::string("yes") : "no (kal " + std::to_string(started_it) + ")");
+    if (started_it != kal_ok) return 6;
+    memory sixth, seventh;
+    r.say("+hand it memory", sixth.make("from the child") && sends(near, "mine", { sixth.handle() }));
+    text = receives(near, handles);
+    r.say("+be handed its memory", taken(text, handles, seventh) == "from the grandchild" ? std::string("yes") : "no: " + text);
+    r.say("+see what it wrote", sixth.read(1024) == "the grandchild was here");
+    sends(near, "read");
+    int status = -1, ended = 0;
+    kal_process_wait(p, &status, &ended);
+    kal_close(kal_handle{ KAL_KIND_PROCESS, p.h });
+    close(near);
+    return status == 0 ? 7 : 8;
+}};
+
+namespace {
+
+// How many of this system's folders for the containers this implementation makes there are.
+int container_folders() {
+    std::error_code e;
+    int n = 0;
+    for (std::filesystem::directory_iterator it(variable("LOCALAPPDATA") + "\\Packages", e), end; !e && it != end; it.increment(e))
+        if (it->path().filename().string().starts_with("openkal.")) ++n;
+    return n;
+}
+
+}  // namespace
+
+UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_boundary", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    scratch s("handed");
+    const std::string given = s.dir("given"), shown = s.dir("shown"), outside = s.dir("outside");
+    write_text(given + "\\file", "x");
+    write_text(shown + "\\file", "y");
+    write_text(outside + "\\secret", "z");
+    expect(os().copy_file(wide(self()).c_str(), wide(given + "\\copy.exe").c_str(), 0) != 0);
+    const int folders = container_folders();
+
+    const std::string leaf = "meet-" + std::to_string(kal_time_monotonic());
+    const kal_dir d = opened(given);
+    kal_place at{};
+    at.size = sizeof at;
+    at.dir = d;
+    at.name = leaf.data();
+    at.len = leaf.size();
+    kal_listener listener{};
+    expect(fatal(kal_conn_listen(kMessages, &at, &listener) == kal_ok));
+    kal_conn boot{}, far{}, control{}, other{};
+    expect(fatal(kal_conn_pair(kMessages, &boot, &far) == kal_ok));
+    expect(fatal(kal_conn_pair(kMessages, &control, &other) == kal_ok));
+
+    const std::vector<std::string> command = command_of("shares", { "report", leaf, shown, outside + "\\secret" });
+    std::vector<const char*> words;
+    std::vector<kal_uintptr> lens;
+    for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+    const std::string at_self = self(), rel = beneath_volume(at_self);
+    const kal_preopen grants[2] = { { d, given.data(), given.size() }, { opened(shown, true), shown.data(), shown.size() } };
+    const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE };
+    const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
+    started t;
+    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+    expect(fatal(t.error == kal_ok)) << "started " << t.error;
+    close(far);
+
+    // Each step goes on only where the one before it did; the program's report says where it stopped.
+    memory first, second, third, fourth, fifth;
+    std::vector<kal_handle> handles;
+    std::string heard = "nothing";
+    [&] {
+        if (!first.make("from the host") || !sends(boot, "boot", { first.handle(), connection(other) })) { heard = "the first was not sent"; return; }
+        close(other);
+        const std::string mine = receives(control, handles);
+        if (handles.size() != 2 || !second.map(kal_file{ handles[0].h }) || handles[1].kind != KAL_KIND_CONN) { heard = "from the child: " + mine; return; }
+        heard = second.read();
+        const kal_conn theirs{ handles[1].h };
+        if (!third.make("over the child's connection") || !sends(theirs, "third", { third.handle() })) { heard = "not sent on the child's"; return; }
+        kal_conn near{}, away{};
+        if (kal_conn_pair(kMessages, &near, &away) != kal_ok || !sends(control, "later", { connection(away) })) { heard = "no later connection"; return; }
+        close(away);
+        if (!fourth.make("over the host's connection") || !sends(near, "fourth", { fourth.handle() })) { heard = "not sent on the host's"; return; }
+        if (receives(near, handles) != "seen") return;
+        second.put("the host saw it", 1024);
+        if (!sends(control, "written")) return;
+        kal_conn accepted{};
+        if (const int e = kal_timeout_accept(listener, 30 * kSecond, &accepted); e != kal_ok) { heard = "no connector: " + std::to_string(e); return; }
+        if (fifth.make("over a listener") && sends(accepted, "fifth", { fifth.handle() })) receives(accepted, handles);
+        close(accepted);
+        close(near);
+        close(theirs);
+    }();
+    const int status = finished(t, 120 * kSecond);
+    const std::string report = read_text(given + "\\report"), grand = read_text(given + "\\grand");
+    std::printf("--- handed across: ended %d, heard %s\n%s--- the program it started\n%s", status, heard.c_str(), report.c_str(), grand.c_str());
+    expect(status == 7) << "it ended with " << status;
+    expect(heard == "from the confined program") << heard;
+    expect(first.read(1024) == "the child saw it") << "what it wrote in the host's memory: " << first.read(1024);
+    expect(third.read(1024) == "seen");
+    for (const std::string* text : { &report, &grand }) {
+        expect(!text->empty()) << "no report";
+        for (const auto& [name_of, answer] : answers(*text)) {
+            if (name_of.starts_with("+")) expect(passed(answer)) << name_of << " = " << answer;
+            if (name_of.starts_with("!")) expect(!is_yes(answer)) << name_of << " = " << answer;
+        }
+    }
+    const int while_held = container_folders();
+    first.release(); second.release(); third.release(); fourth.release(); fifth.release();
+    std::printf("folders of containers: %d before, %d after the program ended with its memory held here, %d with it let go\n",
+                folders, while_held, container_folders());
+    close(boot);
+    close(control);
+    kal_close(kal_handle{ KAL_KIND_LISTENER, listener.h });
 }};
 
 UTest what_it_costs{"what_a_confined_start_costs", [] {

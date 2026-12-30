@@ -1251,7 +1251,15 @@ int kal_process_spawn(const kal_spawn* how,
     STARTUPINFOW& startup = ex.startup;
     startup.cb = sizeof(STARTUPINFOW);
     bool inherit = false;
-    const bool grants = how->grants != nullptr;
+    // A PROGRAM STARTED FROM WITHIN A CONTAINER WITHOUT GRANTS OF ITS OWN IS IN THAT CONTAINER, AND HAS WHAT ITS
+    // STARTER HAS, AT THE SAME NAMES (0.24.14). The volumes it would otherwise be given are ones it cannot open:
+    // each was refused it, where a name it was not granted is one it does not find.
+    const kal_preopen* conveyed = how->grants;
+    kal_uintptr conveyed_count = how->grant_count;
+    kal_preopen inherited[kMaxGrants];
+    if (conveyed == nullptr && okw::confine::inside_a_container() && okw::granted_to_this(inherited, kMaxGrants, &conveyed_count))
+        conveyed = inherited;
+    const bool grants = conveyed != nullptr;
     // A PROGRAM WITHOUT A CONSOLE OPENS NO WINDOW BY STARTING ONE (0.24.7). The system gives a console program its
     // starter's console, and where that has none, one of its own with a window: a service started without a terminal
     // (clause 7.21) put a window on the person's desktop with each program it started. What it starts has a console
@@ -1293,7 +1301,7 @@ int kal_process_spawn(const kal_spawn* how,
         granting given;
         environment block;
         if (grants || resources != nullptr) {
-            failed = given.make(how->grants, how->grant_count, window);
+            failed = given.make(conveyed, conveyed_count, window);
             if (failed == kal_ok) failed = block.build(envp, envp_lens, envc, grants ? &given : nullptr, resources);
         } else if (envc > 0) {
             failed = block.build(envp, envp_lens, envc, nullptr, nullptr);
@@ -1357,6 +1365,10 @@ int kal_process_spawn(const kal_spawn* how,
             CloseHandle(info.hProcess);
             return rc;
         }
+        // It opens no program outside, so what it is sent over a pair's end it was given is put into it (channel.cpp).
+        const kal_uintptr ends[3] = { streams ? streams->in.h : 0, streams ? streams->out.h : 0, streams ? streams->err.h : 0 };
+        for (const kal_uintptr end : ends)
+            if (end != 0) okw_channel_held_by(reinterpret_cast<void*>(end), static_cast<okw_u32>(info.dwProcessId));
     }
 
     // THE BOUND LIFETIME (K5), nested beneath the unit where there is one.
