@@ -1003,6 +1003,17 @@ void ended(HANDLE process) {
                 HANDLE m = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(l.ProcessIdList[k]));
                 runs = m && WaitForSingleObject(m, 0) != WAIT_OBJECT_0;
                 if (m) CloseHandle(m);
+                if (runs) {   // TEMPORARY
+                    HANDLE q = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(l.ProcessIdList[k]));
+                    wchar_t image[300]; DWORD size = 300;
+                    if (q && QueryFullProcessImageNameW(q, 0, image, &size)) {
+                        char narrow[64]; DWORD from = size > 40 ? size - 40 : 0, at = 0;
+                        for (DWORD c = from; c < size; ++c) narrow[at++] = static_cast<char>(image[c]);
+                        narrow[at] = 0;
+                        trace(narrow, l.NumberOfProcessIdsInList);
+                    } else trace("runs, unnamed", GetLastError());
+                    if (q) CloseHandle(q);
+                }
             }
             if (runs) break;
             Sleep(1);

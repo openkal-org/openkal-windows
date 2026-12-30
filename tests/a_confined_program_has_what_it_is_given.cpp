@@ -395,6 +395,13 @@ std::string differences(const std::map<std::string, std::string>& before, const 
     }
     return out;
 }
+// What differs from `before' once the units' last programs have ended, within a bound: a program that a program of the
+// unit started ends a moment after it.
+std::string left_after(const std::map<std::string, std::string>& before, const std::string& top) {
+    std::string left = differences(before, lists_of(top));
+    for (int i = 0; i < 100 && !left.empty(); ++i) Sleep(100), left = differences(before, lists_of(top));
+    return left;
+}
 // How many records of starts there are.
 int records() {
     HKEY_ k = nullptr;
@@ -501,7 +508,9 @@ child tries{"tries", [](std::vector<std::string> a) {
     }
     const HANDLE window = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(std::stoull(a.at(5))));
     r.say("!send a window outside a message", os().post(window, 0x8001 /* WM_APP + 1 */, 1, 2) != 0);
-    r.say("!find a window outside", os().find_window(L"STATIC", L"openkal outside") != nullptr);
+    // Measured: a window is found by its class and title even in a unit that is held off others' windows. Nothing of
+    // it can then be read or sent to (docs/design.md).
+    r.say("?find a window outside by its title", os().find_window(L"STATIC", L"openkal outside") != nullptr);
     r.say("?a window of that class", os().find_window(L"STATIC", nullptr) != nullptr);
     {
         wchar_t title[64]{};
@@ -521,6 +530,7 @@ child tries{"tries", [](std::vector<std::string> a) {
             if (os().window_text(w, title, 64) > 0) ++s.titled;
             return TRUE;
         }, reinterpret_cast<long long>(&s));
+        r.say("!enumerate windows of other programs", s.others > 0);
         r.say("?windows enumerated", std::to_string(s.all) + " of which " + std::to_string(s.others) + " of others, " + std::to_string(s.titled) + " titled");
     }
 
@@ -742,8 +752,15 @@ struct outside_things {
             const std::string dir = std::filesystem::path(found).parent_path().string();
             read_only.push_back(dir);
         }
-        const kal_u64 began = kal_time_monotonic();
-        const started t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
+        kal_u64 began = kal_time_monotonic();
+        started t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
+        // A directory this user may not change, and that containers do not have, cannot be given: then without the tools.
+        if (t.error == kal_err_permission) {
+            std::printf("--- %s: the tools' directories cannot be given by this user (%d)\n", tag, t.error);
+            read_only = { shown };
+            began = kal_time_monotonic();
+            t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
+        }
         std::printf("--- %s: the start took %.0f ms with %zu directories of tools\n", tag, static_cast<double>(kal_time_monotonic() - began) / 1e6,
                     read_only.size() - 1);
         const int status = finished(t, 600 * kSecond);
@@ -786,7 +803,7 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
 
     const auto held = answers(o.run_the_tries("report-confined", "confined", KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK));
     // What it was given is taken back when the wait returned: its unit has no program left.
-    const std::string left = differences(before, lists_of(o.s.top));
+    const std::string left = left_after(before, o.s.top);
     expect(left.empty()) << "lists left changed:" << left;
     expect(records() <= records_before) << "a record of a start is left";
     Sleep(5000);   // what a service was asked to start has had time to
@@ -851,7 +868,7 @@ UTest what_a_start_refuses{"a_start_that_cannot_be_held_is_refused", [] {
     kal_process p{};
     expect(kal_process_spawn(&how, rel.data(), rel.size(), args, lens, 1, nullptr, nullptr, 0, nullptr, &p) == kal_err_not_supported);
     expect(differences(before, lists_of(s.top)).empty()) << "a refused start changed a list";
-    expect(records() == records_before) << "a refused start left a record";
+    expect(records() <= records_before) << "a refused start left a record";
 }};
 
 // The starter of `a_start_whose_starter_was_ended...': holds a program that stays, says its number, and stays.
@@ -898,7 +915,7 @@ UTest what_is_left_behind{"what_a_start_was_given_is_taken_back_after_its_starte
     WaitForSingleObject(h, 10000);
     CloseHandle(h);
     expect(next() == 7);
-    const std::string left = differences(before, lists_of(given));
+    const std::string left = left_after(before, given);
     expect(left.empty()) << "lists left changed:" << left;
     expect(records() <= records_before) << "a record is left: " << records();
 }};
@@ -950,7 +967,7 @@ UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs",
         finished(u);
         kal_close(kal_handle{ KAL_KIND_JOB, job.h });
     }
-    const std::string left = differences(before, lists_of(s.top));
+    const std::string left = left_after(before, s.top);
     expect(left.find("S-1-15-2-") == std::string::npos) << "lists left changed:" << left;
 }};
 

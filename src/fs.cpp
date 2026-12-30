@@ -786,6 +786,7 @@ int kal_fs_preopen(kal_uintptr index, kal_dir* out,
                    char* name_out, kal_uintptr name_cap, kal_uintptr* name_len) {
     kal_uintptr n = 0;
     preopen* t = table(&n);
+    if (index == 0 && okw::confine::inside_a_container()) { okw::confine::trace("preopens", n); okw::confine::trace("first handle", t[0].handle ? 1 : 0); }  // TEMPORARY
     if (index >= n || out == nullptr) return kal_err_invalid;
     if (t[index].handle == 0) return kal_err_permission;
     *out = kal_dir{ t[index].handle };
