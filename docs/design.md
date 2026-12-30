@@ -50,8 +50,8 @@ confined start takes back what it says, once no program of its identifier runs. 
 out of a grant names an identifier that nothing has any more.
 
 **The profile's folder** stays where another program still holds a file in it, the memory a confined program handed out:
-Windows Server removes no file that is held (measured; Windows 11 does). The record stays with nothing given, and the
-next confined start removes the folder.
+Windows Server 2022 removes no file that is held (measured; Windows 11 does). The record stays with nothing given, and a
+later confined start removes the folder once nothing holds it: the next one in most runs, not in every one.
 
 **Not the system's own propagation.** An inheritable entry set on a directory is carried down by the system, which
 recomputes what each file beneath inherits from where it is now: a file moved in from a private directory would take
@@ -131,6 +131,9 @@ The layer above tells a person these.
 | `nul` cannot be opened by name (`>nul`) | on Windows Server, where the starter is no administrator |
 | a file is not read | it was moved into a grant while the program ran |
 | settings and caches are the program's own, and go with it | `%TEMP%` and `%LOCALAPPDATA%` are the profile's; `HKEY_CURRENT_USER` is not written |
+
+A junction or a symbolic link within what a program is given is followed where it leads to something else it is given,
+and refused where it leads out.
 
 The names of the system's pipes are listed; a pipe is opened only where its list admits containers. What installed
 programs have opened to all containers, `C:\Windows` and `C:\Program Files` among them, is read.

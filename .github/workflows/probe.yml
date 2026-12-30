@@ -1,0 +1,21 @@
+# Temporary: removed again before the change is ready. What `ln -s' of Git Bash makes on a runner.
+name: probe
+on:
+  push:
+    branches: [boundary-on-every-system]
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          echo "MSYS=[${MSYS-unset}]"
+          w=$(mktemp -d) && cd "$w"
+          mkdir -p person mixed/lib && echo lib > person/liboktwice.okso
+          ln -s "$w/person" "$w/mixed/lib/x86_64"
+          MSYS=winsymlinks:nativestrict ln -s "$w/person" "$w/mixed/lib/native"
+          MSYS_NO_PATHCONV=1 cmd /c "dir /a $(cygpath -w "$w/mixed/lib")"
+          echo later > person/later
+          echo "made by ln:"; ls mixed/lib/x86_64
+          echo "made by ln, native:"; ls mixed/lib/native
