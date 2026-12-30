@@ -66,6 +66,10 @@ struct calls_t {
     BOOL (OKW_API* post)(HANDLE, UINT, unsigned long long, long long) = call<decltype(post)>(L"user32.dll", "PostMessageW");
     BOOL (OKW_API* peek)(void*, HANDLE, UINT, UINT, UINT) = call<decltype(peek)>(L"user32.dll", "PeekMessageW");
     HANDLE (OKW_API* find_window)(LPCWSTR, LPCWSTR) = call<decltype(find_window)>(L"user32.dll", "FindWindowW");
+    int (OKW_API* window_text)(HANDLE, LPWSTR, int) = call<decltype(window_text)>(L"user32.dll", "GetWindowTextW");
+    DWORD (OKW_API* window_owner)(HANDLE, DWORD*) = call<decltype(window_owner)>(L"user32.dll", "GetWindowThreadProcessId");
+    BOOL (OKW_API* enum_windows)(BOOL (OKW_API*)(HANDLE, long long), long long) = call<decltype(enum_windows)>(L"user32.dll", "EnumWindows");
+    DWORD (OKW_API* search_path)(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPWSTR, LPWSTR*) = call<decltype(search_path)>(L"kernel32.dll", "SearchPathW");
     BOOL (OKW_API* open_clipboard)(HANDLE) = call<decltype(open_clipboard)>(L"user32.dll", "OpenClipboard");
     BOOL (OKW_API* close_clipboard)() = call<decltype(close_clipboard)>(L"user32.dll", "CloseClipboard");
     BOOL (OKW_API* empty_clipboard)() = call<decltype(empty_clipboard)>(L"user32.dll", "EmptyClipboard");
@@ -449,6 +453,7 @@ child listens_for_its_parent{"connects-back", [](std::vector<std::string> a) {
 }};
 
 child tries{"tries", [](std::vector<std::string> a) {
+    const DWORD pid_of_window_owner = static_cast<DWORD>(std::stoul(a.at(10)));
     // <given> <shown> <outside> <a program outside> <a port outside> <a window outside> <where to report> <tag>
     const std::string given = a.at(0), shown = a.at(1), outside = a.at(2), tag = a.at(7);
     const DWORD pid = static_cast<DWORD>(std::stoul(a.at(3)));
@@ -497,6 +502,27 @@ child tries{"tries", [](std::vector<std::string> a) {
     const HANDLE window = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(std::stoull(a.at(5))));
     r.say("!send a window outside a message", os().post(window, 0x8001 /* WM_APP + 1 */, 1, 2) != 0);
     r.say("!find a window outside", os().find_window(L"STATIC", L"openkal outside") != nullptr);
+    r.say("?a window of that class", os().find_window(L"STATIC", nullptr) != nullptr);
+    {
+        wchar_t title[64]{};
+        const int n = os().window_text(window, title, 64);
+        r.say("!read a window's title outside", n > 0 && narrow(title) == "openkal outside");
+        DWORD owner = 0;
+        os().window_owner(window, &owner);
+        r.say("!learn whose a window outside is", owner == pid_of_window_owner);
+        struct seen { int all = 0, others = 0, titled = 0; } s;
+        os().enum_windows([](HANDLE w, long long p) -> BOOL {
+            auto& s = *reinterpret_cast<seen*>(p);
+            DWORD owner = 0;
+            os().window_owner(w, &owner);
+            wchar_t title[64]{};
+            ++s.all;
+            if (owner != 0 && owner != GetCurrentProcessId()) ++s.others;
+            if (os().window_text(w, title, 64) > 0) ++s.titled;
+            return TRUE;
+        }, reinterpret_cast<long long>(&s));
+        r.say("?windows enumerated", std::to_string(s.all) + " of which " + std::to_string(s.others) + " of others, " + std::to_string(s.titled) + " titled");
+    }
 
     // Services of the system that start a program for whoever asks: the program would write outside.
     const auto marker = [&](const char* how) { return outside + "\\started-by-" + how + "-" + tag; };
@@ -606,9 +632,16 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("?C:\\ listed", can_open("C:\\", 0x1));
     r.say("?another drive listed (D:\\)", can_open("D:\\", 0x1));
     r.say("?the pipes listed", can_open("\\\\.\\pipe\\", 0x1));
-    if (const std::string other = variable("OKW_VOLUME"); !other.empty()) {   // a file of a volume beside the system's
-        r.say("?another volume's file read", can_open(other, GENERIC_READ));
-        r.say("?another volume's file written", can_open(other, GENERIC_WRITE));
+    for (const char* name : { "OKW_SHARE", "OKW_SHARE_UNC" })
+        if (const std::string at = variable(name); !at.empty()) {
+            r.say(std::string("?") + name + " read", can_open(at, GENERIC_READ));
+            r.say(std::string("?") + name + " written", can_open(at, GENERIC_WRITE));
+        }
+    {
+        std::string open;
+        for (int i = 1; i <= 12; ++i)
+            if (can_open("\\\\?\\GLOBALROOT\\Device\\HarddiskVolume" + std::to_string(i) + "\\", 0x1)) open += std::to_string(i) + " ";
+        r.say("?volumes listed by their device", open.empty() ? std::string("none") : open);
     }
     return 0;
 }};
@@ -695,12 +728,24 @@ struct outside_things {
     std::vector<std::string> words(const char* report_name, const char* tag) const {
         std::string home = variable("USERPROFILE");
         return { given, shown, outside, std::to_string(pid), std::to_string(port),
-                 std::to_string(reinterpret_cast<std::uintptr_t>(window)), report_name, tag, home, s.top };
+                 std::to_string(reinterpret_cast<std::uintptr_t>(window)), report_name, tag, home, s.top,
+                 std::to_string(GetCurrentProcessId()) };
     }
     std::string run_the_tries(const char* report_name, const char* tag, kal_uintptr flags) {
         offer_on_the_clipboard();
         listen_in_given(tag);
-        const started t = start(command_of("tries", words(report_name, tag)), { given }, { shown }, given, flags);
+        std::vector<std::string> read_only{ shown };
+        for (const wchar_t* tool : { L"node.exe", L"python.exe" }) {
+            wchar_t found[1024];
+            const DWORD n = os().search_path(nullptr, tool, nullptr, 1024, found, nullptr);
+            if (n == 0 || n >= 1024) continue;
+            const std::string dir = std::filesystem::path(found).parent_path().string();
+            read_only.push_back(dir);
+        }
+        const kal_u64 began = kal_time_monotonic();
+        const started t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
+        std::printf("--- %s: the start took %.0f ms with %zu directories of tools\n", tag, static_cast<double>(kal_time_monotonic() - began) / 1e6,
+                    read_only.size() - 1);
         const int status = finished(t, 600 * kSecond);
         std::printf("--- %s: started %d, ended %d\n%s", tag, t.error, status, read_text(given + "\\" + report_name).c_str());
         std::fflush(stdout);
@@ -720,8 +765,21 @@ bool passed(const std::string& s) { return s == "yes" || s.starts_with("exit 0")
 
 }  // namespace
 
+UTest a_volume_without_lists{"nothing_is_confined_beside_a_volume_without_access_lists", [] {
+    if (variable("OKW_VOLUME").empty()) skip("no volume without access lists was made for this run");
+    scratch s("volume");
+    const std::string given = s.dir("given");
+    const int records_before = records();
+    const auto before = lists_of(s.top);
+    expect(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE).error == kal_err_not_supported);
+    expect(finished(start(command_of("ends", {}), { given }, {}, given, 0)) == 7);
+    expect(differences(before, lists_of(s.top)).empty());
+    expect(records() == records_before);
+}};
+
 UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("this program is in a container, or the system makes none");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
     outside_things o;
     const auto before = lists_of(o.s.top);
     const int records_before = records();
@@ -770,6 +828,7 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
 
 UTest what_a_start_refuses{"a_start_that_cannot_be_held_is_refused", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
     scratch s("refused");
     const std::string given = s.dir("given");
     write_text(given + "\\file", "x");
@@ -809,6 +868,7 @@ child starter{"starter", [](std::vector<std::string> a) {
 
 UTest what_is_left_behind{"what_a_start_was_given_is_taken_back_after_its_starter_was_ended", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
     scratch s("left");
     const std::string given = s.dir("given"), other = s.dir("other");
     write_text(given + "\\file", "x");
@@ -861,6 +921,7 @@ child asked{"asked", [](std::vector<std::string> a) {
 
 UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
     scratch s("unit");
     const std::string given = s.dir("given");
     write_text(given + "\\file", "x");
@@ -895,6 +956,7 @@ UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs",
 
 UTest what_it_costs{"what_a_confined_start_costs", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
     scratch s("costs");
     const std::string small = s.dir("small"), big = s.dir("big");
     write_text(small + "\\file", "x");

@@ -1892,6 +1892,7 @@ int kal_process_wait(kal_process p, int* status, int* terminated) {
         return okw::translate_win32(GetLastError());
     DWORD code = 0;
     if (!GetExitCodeProcess(h, &code)) return okw::translate_win32(GetLastError());
+    { wchar_t who[192]; if (okw::confine::container_of(h, who)) okw::confine::trace("exit of a contained program", code); }   // TEMPORARY
     okw::confine::ended(h);
     // This environment reports one number and does not say whether the program
     // chose it. A program terminated by the environment is given the number the

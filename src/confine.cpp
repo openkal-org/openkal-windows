@@ -392,6 +392,38 @@ bool beneath(const wchar_t* a, okw_uptr an, const wchar_t* b, okw_uptr bn) {
     return bn == an || a[an - 1] == L'\\' || b[an] == L'\\';
 }
 
+// --- volumes -----------------------------------------------------------------
+//
+// A VOLUME THAT RECORDS NO ACCESS LIST IS OPEN TO EVERY CONTAINER (measured, Windows Server 2022 and 2025: a confined
+// program read and wrote a FAT32 volume nobody gave it). So while one has a name a program can use, a letter or a
+// directory, nobody is held to anything, and nothing is started. A drive without a medium holds nothing to reach, and
+// a volume without a name (a system's boot partition) is not a person's to keep files on.
+bool every_volume_records_lists() {
+    static const wchar_t kernel[] = L"kernel32.dll";
+    const auto first = reinterpret_cast<HANDLE (OKW_API*)(LPWSTR, DWORD)>(from_system(kernel, "FindFirstVolumeW"));
+    const auto next = reinterpret_cast<BOOL (OKW_API*)(HANDLE, LPWSTR, DWORD)>(from_system(kernel, "FindNextVolumeW"));
+    const auto done = reinterpret_cast<BOOL (OKW_API*)(HANDLE)>(from_system(kernel, "FindVolumeClose"));
+    const auto names = reinterpret_cast<BOOL (OKW_API*)(LPCWSTR, LPWSTR, DWORD, DWORD*)>(from_system(kernel, "GetVolumePathNamesForVolumeNameW"));
+    const auto about = reinterpret_cast<BOOL (OKW_API*)(LPCWSTR, LPWSTR, DWORD, DWORD*, DWORD*, DWORD*, LPWSTR, DWORD)>(
+        from_system(kernel, "GetVolumeInformationW"));
+    const auto quiet = reinterpret_cast<BOOL (OKW_API*)(DWORD, DWORD*)>(from_system(kernel, "SetThreadErrorMode"));
+    if (!first || !next || !done || !names || !about || !quiet) return false;
+    wchar_t volume[64], at[512];
+    DWORD before = 0;
+    quiet(1u /* SEM_FAILCRITICALERRORS: a drive without a medium asks nobody for one */, &before);
+    bool all = true;
+    const HANDLE search = first(volume, 64);
+    for (BOOL more = search != INVALID_HANDLE_VALUE; more && all; more = next(search, volume, 64)) {
+        DWORD length = 0, flags = 0;
+        if (names(volume, at, 512, &length) && at[0] == 0) continue;
+        if (about(volume, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0))
+            all = (flags & okw::fs_persistent_acls) != 0;
+    }
+    if (search != INVALID_HANDLE_VALUE) done(search);
+    quiet(before, nullptr);
+    return all && search != INVALID_HANDLE_VALUE;
+}
+
 // --- one start ---------------------------------------------------------------
 enum : okw_u32 { kTreeRead = 1, kTreeWrite = 2, kThroughOnly = 3, kImage = 4, kNullDevice = 5 };
 struct entry {
@@ -807,7 +839,7 @@ void* held::capabilities() { return &s_->sc; }
 unsigned long long held::capabilities_size() { return sizeof(security_capabilities); }
 
 int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, bool own_network) {
-    if (!available()) return kal_err_not_supported;
+    if (!available() || !every_volume_records_lists()) { trace("volumes or unavailable", 0); return kal_err_not_supported; }
     s_ = static_cast<start*>(kal_alloc(sizeof(start), alignof(start)));
     if (!s_) return kal_err_no_memory;
     *s_ = start{};
@@ -850,6 +882,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
         // the program has the handle and finds beneath it what every container does and what other grants give;
         // writable, it is refused.
         if (n == 0 || n >= okw::kMaxName - 1 || !on_a_drive(path, n) || n == kTop) {
+            trace("top or not a drive", n);
             if (writable) return kal_err_not_supported;
             continue;
         }
@@ -866,7 +899,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
             descriptor d;
             const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead);
             if (look) CloseHandle(look);
-            if (!is) return kal_err_permission;
+            if (!is) { trace("grant may not be changed", i); return kal_err_permission; }
             continue;
         }
         if (!add(s, writable ? kTreeWrite : kTreeRead, path, n, top)) { CloseHandle(top); return kal_err_no_memory; }
