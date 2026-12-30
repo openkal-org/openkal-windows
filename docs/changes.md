@@ -2,6 +2,19 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.14 adds (openkal 0.27.8)
+
+- **A confined program** (`KAL_SPAWN_CONFINE`, `src/confine.cpp`): made in an AppContainer of its own, with its grants and their
+  rights, its own file, and what this system starts a program with. It reaches no program outside its start and has none of the
+  system's services start one. Claimed: `KAL_PROCESS_PROP_CONFINE`, `KAL_PROCESS_PROP_CONFINE_PROGRAMS`.
+- **A network of its own** (`KAL_SPAWN_OWN_NETWORK`), with confinement: the container without capabilities.
+  `KAL_PROCESS_PROP_OWN_NETWORK`. Without the flag a confined program has the caller's network but for the caller's loopback.
+- A confined start is refused while a volume that records no access lists has a letter or a directory, of a writable drive's top,
+  and of a directory whose list this user may not change and that containers do not have. Grants at names and no network at all
+  stay refused.
+- A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
+  among the container's own names. A path is named there also where the system does not tell its drive's letter.
+
 ## What 0.24.13 mends
 
 **A connection that was just accepted is received from while another context sends upon it** (`src/event.cpp`). The receive was

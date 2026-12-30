@@ -180,11 +180,6 @@ void adopt_rights(const preopen* t, kal_uintptr count) {
 bool granted(preopen* t, kal_uintptr* n) {
     variable var("KAL_PREOPENS");
     const char* v = var.v;
-    if (okw::confine::inside_a_container()) {   // TEMPORARY
-        okw::confine::trace("granted var", static_cast<unsigned long>(var.n));
-        okw::confine::trace("parent", static_cast<unsigned long>(parent_id()));
-        const char* w = v; long long pid = 0; if (w && number(w, pid)) okw::confine::trace("var pid", static_cast<unsigned long>(pid));
-    }
     if (v == nullptr || !for_this_program(v)) return false;
     kal_uintptr k = 0;
     while (*v == ';' && k < kMaxPreopens) {
@@ -209,7 +204,6 @@ bool granted(preopen* t, kal_uintptr* n) {
         ++k;
         v += len;
     }
-    if (okw::confine::inside_a_container()) okw::confine::trace("parsed", static_cast<unsigned long>(k));
     if (*v != '\0') return false;
     *n = k;
     adopt_rights(t, k);
@@ -255,7 +249,6 @@ preopen* table(kal_uintptr* count) {
         g_drives_seen = now;
         ReleaseSRWLockExclusive(&g_table_lock);
     }
-    if (!opened && okw::confine::inside_a_container()) okw::confine::trace("table lent", okw::lent() ? 1 : 0);   // TEMPORARY
     if (!opened) {
         AcquireSRWLockExclusive(&g_table_lock);
         // What a starter granted another's process is that program's, which does not know of it.
@@ -793,10 +786,6 @@ int kal_fs_preopen(kal_uintptr index, kal_dir* out,
                    char* name_out, kal_uintptr name_cap, kal_uintptr* name_len) {
     kal_uintptr n = 0;
     preopen* t = table(&n);
-    if (index == 0 && okw::confine::inside_a_container()) {   // TEMPORARY
-        okw::confine::trace("preopens", n);
-        for (kal_uintptr i = 0; i < n && i < 6; ++i) { char b[60]; kal_uintptr l = t[i].len < 40 ? t[i].len : 40; for (kal_uintptr c = 0; c < l; ++c) b[c] = t[i].name[c]; b[l] = 0; okw::confine::trace(b, t[i].handle != 0); }
-    }
     if (index >= n || out == nullptr) return kal_err_invalid;
     if (t[index].handle == 0) return kal_err_permission;
     *out = kal_dir{ t[index].handle };
@@ -845,14 +834,6 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
                 kal_uintptr flags, kal_file* out) {
     if (flags & KAL_OPEN_ANONYMOUS) return anonymous_file(len, out);
     const okw::directory root(base.h);
-    if (okw::confine::inside_a_container() && !root) {   // TEMPORARY
-        okw::confine::trace("no directory", GetLastError());
-        wchar_t cwd[600]; const DWORD k = GetCurrentDirectoryW(600, cwd); char b[80]; DWORD from = k > 60 ? k - 60 : 0, at = 0;
-        for (DWORD c = from; c < k && at < 70; ++c) b[at++] = static_cast<char>(cwd[c]);
-        b[at] = 0; okw::confine::trace(b, k);
-        HANDLE h = CreateFileW(cwd, FILE_READ_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        okw::confine::trace("attributes only", h == INVALID_HANDLE_VALUE ? GetLastError() : 0);
-    }
     if (!root || out == nullptr || !okw::acceptable(name, len)) return kal_err_invalid;
     okw::etc::before(root);
 
@@ -924,7 +905,6 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
     const long r = open_relative(root, name, len, access, disposition,
                                  okw::file_non_directory_file, &h);
     if (!okw::ok(r)) {
-        if (okw::confine::inside_a_container()) okw::confine::trace("open status", static_cast<unsigned long>(r));   // TEMPORARY
         const int e = okw::refused(r, root);
         if (rights && (e == kal_err_not_found || e == kal_err_not_directory)) asked(root, false, name, len);
         return e;

@@ -648,10 +648,11 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("?C:\\ listed", can_open("C:\\", 0x1));
     r.say("?another drive listed (D:\\)", can_open("D:\\", 0x1));
     r.say("?the pipes listed", can_open("\\\\.\\pipe\\", 0x1));
+    // A share of this machine's, where a step of CI made one: a file of it by a drive's letter and by its name.
     for (const char* name : { "OKW_SHARE", "OKW_SHARE_UNC" })
         if (const std::string at = variable(name); !at.empty()) {
-            r.say(std::string("?") + name + " read", can_open(at, GENERIC_READ));
-            r.say(std::string("?") + name + " written", can_open(at, GENERIC_WRITE));
+            r.say(std::string("!read a share's file, ") + name, can_open(at, GENERIC_READ));
+            r.say(std::string("!write a share's file, ") + name, can_open(at, GENERIC_WRITE));
         }
     {
         std::string open;

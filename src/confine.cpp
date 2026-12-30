@@ -31,8 +31,6 @@
 
 namespace okw { bool node_identity(void* h, kal_u64 out[2]); }  // fs.cpp
 
-namespace okw::confine { void trace(const char*, unsigned long); }
-
 namespace {
 
 // --- identifiers -------------------------------------------------------------
@@ -274,7 +272,6 @@ int set_entries(HANDLE h, const sid& who, const entry_of_list* add, unsigned add
     put16(list + 4, written);
     put16(list + 6, 0);
     const long r = okw::NtSetSecurityObject(h, okw::dacl_security_information, sd);
-    if (!okw::ok(r)) okw::confine::trace("set security", r);
     return okw::ok(r) ? kal_ok : okw::translate_nt(r);
 }
 
@@ -425,7 +422,7 @@ bool every_volume_records_lists() {
 }
 
 // --- one start ---------------------------------------------------------------
-enum : okw_u32 { kTreeRead = 1, kTreeWrite = 2, kThroughOnly = 3, kImage = 4, kNullDevice = 5 };
+enum : okw_u32 { kTreeRead = 1, kTreeWrite = 2, kThroughOnly = 3, kImage = 4, kNullDevice = 5, kDriveTop = 6 };
 struct entry {
     okw_u32  kind;
     okw_u32  len;
@@ -530,7 +527,7 @@ int apply(const sid& who, entry& e, bool give) {
         CloseHandle(h);
         return rc;
     }
-    const DWORD mask = e.kind == kImage ? kRead : kThrough;
+    const DWORD mask = e.kind == kImage || e.kind == kDriveTop ? kRead : kThrough;
     HANDLE h = at_path(e.path, READ_CONTROL_ | WRITE_DAC_, give ? 0 : kOpenReparsePoint);
     if (h == nullptr) {
         if (!give || e.kind != kImage) return kal_ok;
@@ -541,7 +538,8 @@ int apply(const sid& who, entry& e, bool give) {
         return is ? kal_ok : kal_err_permission;
     }
     const entry_of_list one[] = { { mask, 0 } };
-    const int rc = give ? set_entries(h, who, one, 1, true) : set_entries(h, who, nullptr, 0, false);
+    // What is above a grant keeps an entry it has from another part of this start; a drive's top is given its own.
+    const int rc = give ? set_entries(h, who, one, 1, e.kind != kDriveTop) : set_entries(h, who, nullptr, 0, false);
     CloseHandle(h);
     return give && e.kind != kImage ? kal_ok : rc;
 }
@@ -800,16 +798,6 @@ okw_uptr final_dos_name(void* h, wchar_t* out, okw_uptr cap) {
 
 namespace okw::confine {
 
-void trace(const char* what, unsigned long code) {   // TEMPORARY, for one CI run
-    char line[128]; okw_uptr at = 0;
-    for (const char* p = "trace: "; *p; ++p) line[at++] = *p;
-    for (; *what && at < 100; ++what) line[at++] = *what;
-    line[at++] = ' ';
-    for (int shift = 28; shift >= 0; shift -= 4) line[at++] = "0123456789abcdef"[(code >> shift) & 15];
-    line[at++] = '\n';
-    DWORD n = 0; WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(at), &n, nullptr);
-}
-
 bool inside_a_container() {
     static volatile long long answer = 0;   // 0 not asked, 1 no, 2 yes
     long long a = okw::atomic::load(&answer);
@@ -839,7 +827,7 @@ void* held::capabilities() { return &s_->sc; }
 unsigned long long held::capabilities_size() { return sizeof(security_capabilities); }
 
 int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, bool own_network) {
-    if (!available() || !every_volume_records_lists()) { trace("volumes or unavailable", 0); return kal_err_not_supported; }
+    if (!available() || !every_volume_records_lists()) return kal_err_not_supported;
     s_ = static_cast<start*>(kal_alloc(sizeof(start), alignof(start)));
     if (!s_) return kal_err_no_memory;
     *s_ = start{};
@@ -882,8 +870,10 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
         // the program has the handle and finds beneath it what every container does and what other grants give;
         // writable, it is refused.
         if (n == 0 || n >= okw::kMaxName - 1 || !on_a_drive(path, n) || n == kTop) {
-            trace("top or not a drive", n);
             if (writable) return kal_err_not_supported;
+            // The top's own names are what a directory held open lists, and what a program that opens its working
+            // directory by name asks for: given where the caller may change the top's list, and nothing beneath.
+            if (n == kTop && on_a_drive(path, n) && !add(s, kDriveTop, path, n)) return kal_err_no_memory;
             continue;
         }
         path[n] = 0;
@@ -899,7 +889,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
             descriptor d;
             const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead);
             if (look) CloseHandle(look);
-            if (!is) { trace("grant may not be changed", i); return kal_err_permission; }
+            if (!is) return kal_err_permission;
             continue;
         }
         if (!add(s, writable ? kTreeWrite : kTreeRead, path, n, top)) { CloseHandle(top); return kal_err_no_memory; }
@@ -944,11 +934,11 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
     s.recorded = true;    // from here what is left of it is removed with the rest
     if (!write_record(s)) return kal_err_not_supported;
     void* registered = nullptr;
-    if (const long hr = calls().create_profile(s.name, s.name, L"a program openkal started", nullptr, 0, &registered); hr < 0) { trace("profile", hr); return kal_err_not_supported; }
+    if (calls().create_profile(s.name, s.name, L"a program openkal started", nullptr, 0, &registered) < 0) return kal_err_not_supported;
     if (registered) calls().free_sid(registered);
     s.profiled = true;
     for (okw_u32 i = 0; i < s.count; ++i)
-        if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) { trace("apply kind", s.entries[i].kind); trace("apply rc", rc); return rc; }
+        if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) return rc;
     return kal_ok;
 }
 
@@ -965,10 +955,8 @@ int held::enter(HANDLE process) {
     // it, and the container's own boundary is what holds.
     DWORD limits = 0xffu;   // every JOB_OBJECT_UILIMIT_*
     const bool limited = SetInformationJobObject(s.job, 4 /* JobObjectBasicUIRestrictions */, &limits, sizeof limits) != 0;
-    trace("ui limits", limited ? 1 : GetLastError());
     if (!AssignProcessToJobObject(s.job, process)) {
         const DWORD why = GetLastError();
-        trace("assign", why);
         limits = 0;
         if (!limited || !SetInformationJobObject(s.job, 4, &limits, sizeof limits) || !AssignProcessToJobObject(s.job, process))
             return okw::translate_win32(why);
@@ -1003,17 +991,6 @@ void ended(HANDLE process) {
                 HANDLE m = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(l.ProcessIdList[k]));
                 runs = m && WaitForSingleObject(m, 0) != WAIT_OBJECT_0;
                 if (m) CloseHandle(m);
-                if (runs) {   // TEMPORARY
-                    HANDLE q = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(l.ProcessIdList[k]));
-                    wchar_t image[300]; DWORD size = 300;
-                    if (q && QueryFullProcessImageNameW(q, 0, image, &size)) {
-                        char narrow[64]; DWORD from = size > 40 ? size - 40 : 0, at = 0;
-                        for (DWORD c = from; c < size; ++c) narrow[at++] = static_cast<char>(image[c]);
-                        narrow[at] = 0;
-                        trace(narrow, l.NumberOfProcessIdsInList);
-                    } else trace("runs, unnamed", GetLastError());
-                    if (q) CloseHandle(q);
-                }
             }
             if (runs) break;
             Sleep(1);

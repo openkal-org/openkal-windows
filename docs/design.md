@@ -27,6 +27,53 @@ have to resume it twice, and a program started meanwhile would be missed. A job 
 refuses to make it what it is, and is then asked for its state. A unit within a unit has a state of its own, and
 runs when neither is frozen. Whether the environment freezes a job is asked of an empty one; where it does not (wine), `KAL_PROCESS_PROP_JOB_PAUSE` is not claimed.
 
+## A program held in a container
+
+`KAL_SPAWN_CONFINE` makes the program in an AppContainer of its own (`src/confine.cpp`). This system then checks every
+object the program opens twice: for the user, and for the container, which has what an access list names for its
+identifier or for a capability it holds. Each start has an identifier nobody else has.
+
+| The program is given | how |
+|---|---|
+| each grant, with its rights | an entry for its identifier on the directory and everything beneath it |
+| its own file, to read and execute | an entry on that file; not on the files beside it |
+| the way to them | an entry on each directory above, for its attributes and the way through it alone, where the caller may change that list |
+| the null device, where no container is admitted to it | an entry on the device, where the caller may change its list (an administrator) |
+| what a program of Windows needs to start | nothing: the system admits every container to it |
+| a temporary directory and settings of its own | the profile the system registers for the start, removed with it |
+
+**The entries are taken back** when the start's unit, a job within the caller's, has no program left: at the wait for
+the program, at the job's report, or at the program's end. A starter that ended first leaves a record in the user's
+registry, which no container writes; the next confined start takes back what it says, once no program of its identifier
+runs. An entry left on a file that was moved out of a grant names an identifier that nothing has any more.
+
+**Not the system's own propagation.** An inheritable entry set on a directory is carried down by the system, which
+recomputes what each file beneath inherits from where it is now: a file moved in from a private directory would take
+the grant's list, lose its own, and keep the grant's after the entry is gone. So each file is given the entry by name,
+one level at a time and through no link, and nothing else in any list changes. A new file inherits it from its
+directory. A file moved in before the start is walked like any other; one moved in while the program runs keeps the
+list it had and is not reached.
+
+**A drive's top is not given whole.** It would be every file of a disk. Read-only, the program has the handle and, where
+the caller may change the top's list, the top's own names; beneath it, what every container has and what other grants
+give. Writable, the start is refused. The specification's suite grants every preopen read-only and starts its copy at a
+drive's top, which this answers.
+
+**The network.** Without `KAL_SPAWN_OWN_NETWORK` the container holds the capabilities for the internet and for private
+networks: the caller's network, but for the caller's loopback, which this system gives to no container. With it, it
+holds none: it reaches itself by the loopback and nothing else. A program off every network (`KAL_SPAWN_NO_NETWORK`)
+is not offered: a container keeps its own loopback. A network of the program's own without confinement is not offered
+either, though the property is claimed: there is nothing here but the container that holds a program off a network.
+
+**Names.** In a container a pipe has a name only among its container's (`\\.\pipe\LOCAL\`), which is where the
+implementation makes its own. A listener of messages at a name in a directory admits the containers this
+implementation makes. On Windows Server the drive letter of a path is not told in a container, so it is found by
+trying the letters.
+
+**Volumes without access lists.** A FAT32 volume was read and written by a confined program that was given nothing of
+it. While any volume with a letter or a directory records no lists, a confined start is refused. A volume without a
+name, a system's boot partition among them, is not looked at.
+
 ## What this environment settles
 
 **The file interface is not a Unix shape.** openkal has no global namespace of

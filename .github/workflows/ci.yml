@@ -321,8 +321,9 @@ jobs:
           }
           subst mcpp.toml .spec
 
-      # Measurement of this round: a share of this machine's own, by a drive's letter and by its name.
-      - name: A share, for a measurement
+      # A share of this machine's own, by a drive's letter and by its name: a confined program reaches it by neither
+      # (tests/a_confined_program_has_what_it_is_given.cpp, which reads these variables).
+      - name: A share, which a confined program does not reach
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
@@ -810,6 +811,9 @@ jobs:
             ran=$((ran + 1))
             if "$f" > "$f.log" 2>&1; then echo "ok    $f"; else echo "FAIL  $f (exit $?)"; tail -n 300 "$f.log"; failed=1; fi
           done
+          # What the confinement case found on this system, which is a client's and not a server's: what a container
+          # is admitted to differs between them (docs/design.md).
+          grep -E '^(\?|---|cost:|services|shows nothing)' out/tests/a_confined_program_has_what_it_is_given.exe.log || true
           [ "$ran" -gt 0 ] || { echo "::error::no program was built"; exit 1; }
           exit "$failed"
 
