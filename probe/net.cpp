@@ -42,14 +42,14 @@ static std::string endpoint(ULONG family, ULONG type, ULONG protocol) {
     InitializeObjectAttributes(&a, &u, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
     alignas(8) unsigned char ea[64]{};
     ea[5] = 15;                                    // the name's length
-    *reinterpret_cast<USHORT*>(ea + 6) = 24;       // the value's
+    *reinterpret_cast<USHORT*>(ea + 6) = 30;       // the value's
     memcpy(ea + 8, "AfdOpenPacketXX", 16);
     ULONG packet[6] = { 0, 0, family, type, protocol, 0 };
     memcpy(ea + 24, packet, sizeof packet);
     IO_STATUS_BLOCK s{};
     HANDLE h = nullptr;
-    const NTSTATUS r = create(&h, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &a, &s, nullptr, 0,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE, 3 /* FILE_OPEN_IF */, 0x20, ea, 24 + sizeof packet);
+    const NTSTATUS r = create(&h, 0xC0140000, &a, &s, nullptr, 0,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, 3 /* FILE_OPEN_IF */, 0, ea, 54);
     if (r >= 0) CloseHandle(h);
     return r >= 0 ? "made" : "no (" + hex(r) + ")";
 }
