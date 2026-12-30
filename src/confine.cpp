@@ -36,7 +36,8 @@ namespace okw::confine { void trace(const char*, unsigned long); }
 namespace {
 
 // --- identifiers -------------------------------------------------------------
-struct sid {
+// Aligned as this system reads one: a capability's at another address is refused as ERROR_NOACCESS.
+struct alignas(4) sid {
     unsigned char b[68];
     DWORD length() const { return 8u + 4u * b[1]; }
 };

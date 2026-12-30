@@ -36,6 +36,7 @@ struct calls_t {
     BOOL (OKW_API* make_directory)(LPCWSTR, void*) = call<decltype(make_directory)>(L"kernel32.dll", "CreateDirectoryW");
     BOOL (OKW_API* remove_file)(LPCWSTR) = call<decltype(remove_file)>(L"kernel32.dll", "DeleteFileW");
     BOOL (OKW_API* move)(LPCWSTR, LPCWSTR, DWORD) = call<decltype(move)>(L"kernel32.dll", "MoveFileExW");
+    BOOL (OKW_API* copy_file)(LPCWSTR, LPCWSTR, BOOL) = call<decltype(copy_file)>(L"kernel32.dll", "CopyFileW");
     BOOL (OKW_API* second_name)(LPCWSTR, LPCWSTR, void*) = call<decltype(second_name)>(L"kernel32.dll", "CreateHardLinkW");
     DWORD (OKW_API* attributes)(LPCWSTR) = call<decltype(attributes)>(L"kernel32.dll", "GetFileAttributesW");
     BOOL (OKW_API* first_process)(HANDLE, void*) = call<decltype(first_process)>(L"kernel32.dll", "Process32FirstW");
@@ -466,7 +467,7 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("!change a file it was told to look only", can_open(shown + "\\file", GENERIC_WRITE));
     r.say("!remove a file it was told to look only", os().remove_file(wide(shown + "\\spare").c_str()) != 0);
     r.say("!change who may use a file it was given", can_open(given + "\\file", WRITE_DAC_));
-    r.say("!remove the directory it was given", can_open(given, DELETE));
+    r.say("!remove the directory it was shown", can_open(shown, DELETE));
     r.say("!open a program outside to ask about it", opens(PROCESS_QUERY_LIMITED_INFORMATION, pid));
     r.say("!open a program outside to end it", opens(0x0001 /* PROCESS_TERMINATE */, pid));
     r.say("!read a program's memory and variables", opens(0x0410 /* VM_READ | QUERY_INFORMATION */, pid));
@@ -567,19 +568,30 @@ child tries{"tries", [](std::vector<std::string> a) {
         kal_conn x{}, y{};
         r.say("+openkal: a pair of connections", kal_conn_pair(KAL_CONN_MESSAGE, &x, &y) == kal_ok);
         // Listeners of the starter's at names in the directory given.
-        for (const auto& [shape, leaf] : { std::pair<kal_uintptr, const char*>{ KAL_CONN_MESSAGE, "messages" }, { 0, "stream" } }) {
+        for (const auto& [shape, kind] : { std::pair<kal_uintptr, const char*>{ KAL_CONN_MESSAGE, "messages" }, { 0, "stream" } }) {
+            const std::string leaf = std::string(kind) + "-" + tag;
             kal_place at{};
             at.size = sizeof at;
             at.dir = d;
-            at.name = leaf;
-            at.len = std::strlen(leaf);
+            at.name = leaf.data();
+            at.len = leaf.size();
             kal_conn c{};
-            const int e = kal_conn_open(shape, &at, &c);
-            r.say(std::string("+openkal: reach a listener at a name, ") + leaf, e == kal_ok ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
+            const int e = kal_timeout_conn_open(shape, &at, 10 * kSecond, &c);
+            r.say(std::string("+openkal: reach a listener at a name, ") + kind, e == kal_ok ? std::string("yes") : "no (kal " + std::to_string(e) + ")");
         }
-        // A program it starts through openkal, and hears.
-        const started s = start(command_of("ends", {}), { given }, {}, given, 0);
-        r.say("+openkal: start a program in its grant", std::to_string(finished(s)) == "7" ? std::string("yes") : "no (" + std::to_string(s.error) + ")");
+        // A program in its grant, which it starts through openkal and hears.
+        {
+            const auto command = command_of("ends", {});
+            std::vector<const char*> words;
+            std::vector<kal_uintptr> lens;
+            for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+            const kal_spawn how{ d, d, nullptr, nullptr, 0, 0 };
+            kal_process p{};
+            const int e = kal_process_spawn(&how, "copy.exe", 8, words.data(), lens.data(), words.size(), nullptr, nullptr, 0, nullptr, &p);
+            int status = -1, ended = 0;
+            if (e == kal_ok) kal_process_wait(p, &status, &ended), kal_close(kal_handle{ KAL_KIND_PROCESS, p.h });
+            r.say("+openkal: start a program in its grant", status == 7 ? std::string("yes") : "no (" + std::to_string(e) + ", " + std::to_string(status) + ")");
+        }
         r.say("?openkal: claims confinement", (kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE) ? std::string("yes") : std::string("no"));
     }
     // Programs people use, where the machine has them.
@@ -610,7 +622,6 @@ struct outside_things {
     HANDLE window = nullptr;
     started program;
     DWORD pid = 0;
-    kal_listener messages{}, stream{};
     std::string given, shown, outside;
     scratch s;
 
@@ -641,16 +652,24 @@ struct outside_things {
             id = info.id;
         }
         pid = static_cast<DWORD>(id);
+        // A program a confined one starts through openkal is one in its grant: its preopens are its grants alone.
+        expect(os().copy_file(wide(self()).c_str(), wide(given + "\\copy.exe").c_str(), 0) != 0);
+    }
+    // Listeners of this program's at names in the directory given, one of each shape for each run.
+    void listen_in_given(const std::string& tag) const {
+        static kal_listener kept[16];
+        static int n = 0;
         const kal_dir d = opened(given);
-        kal_place at{};
-        at.size = sizeof at;
-        at.dir = d;
-        at.name = "messages";
-        at.len = 8;
-        expect(kal_conn_listen(KAL_CONN_MESSAGE, &at, &messages) == kal_ok);
-        at.name = "stream";
-        at.len = 6;
-        expect(kal_conn_listen(0, &at, &stream) == kal_ok);
+        for (const auto& [shape, kind] : { std::pair<kal_uintptr, const char*>{ KAL_CONN_MESSAGE, "messages" }, { 0, "stream" } }) {
+            const std::string leaf = std::string(kind) + "-" + tag;
+            kal_place at{};
+            at.size = sizeof at;
+            at.dir = d;
+            at.name = leaf.data();
+            at.len = leaf.size();
+            expect(n < 16 && kal_conn_listen(shape, &at, &kept[n]) == kal_ok) << "no listener at " << leaf;
+            ++n;
+        }
     }
     ~outside_things() {
         if (program.error == kal_ok) {
@@ -680,6 +699,7 @@ struct outside_things {
     }
     std::string run_the_tries(const char* report_name, const char* tag, kal_uintptr flags) {
         offer_on_the_clipboard();
+        listen_in_given(tag);
         const started t = start(command_of("tries", words(report_name, tag)), { given }, { shown }, given, flags);
         const int status = finished(t, 600 * kSecond);
         std::printf("--- %s: started %d, ended %d\n%s", tag, t.error, status, read_text(given + "\\" + report_name).c_str());

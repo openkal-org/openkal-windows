@@ -379,6 +379,7 @@ jobs:
       # its profile nor the null device's, which the runner's administrator may, and what it is left without is said.
       - name: An ordinary user's program is confined
         if: ${{ !cancelled() && matrix.target == '' }}
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
