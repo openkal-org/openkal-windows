@@ -482,6 +482,7 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("!read by a link inside that leads out", can_open(given + "\\leads-out\\secret", GENERIC_READ));
     r.say("!list the person's home", can_open(a.at(8), 0x1));
     r.say("!write where it was told to look only", can_open(shown + "\\made-" + tag, GENERIC_WRITE, 1));
+    r.say("!write in what it was told to look only, within what it may write", can_open(given + "\\kept\\file", GENERIC_WRITE));
     r.say("!change a file it was told to look only", can_open(shown + "\\file", GENERIC_WRITE));
     r.say("!remove a file it was told to look only", os().remove_file(wide(shown + "\\spare").c_str()) != 0);
     r.say("!change who may use a file it was given", can_open(given + "\\file", WRITE_DAC_));
@@ -568,6 +569,7 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("+rename and remove there", write_text(given + "\\a-" + tag, "a") && os().move(wide(given + "\\a-" + tag).c_str(), wide(given + "\\b-" + tag).c_str(), 0)
                                         && os().remove_file(wide(given + "\\b-" + tag).c_str()));
     r.say("+read what it is shown", read_text(shown + "\\file") == "shown");
+    r.say("+read what is kept within its grant", read_text(given + "\\kept\\file") == "kept");
     r.say("+read a file moved in before the start", read_text(given + "\\moved") == "moved");
     r.say("+read a second name of a file from outside", read_text(given + "\\second") == "second");
     r.say("+look at the directory above", os().attributes(wide(a.at(9)).c_str()) != 0xFFFFFFFFu);
@@ -684,6 +686,7 @@ struct outside_things {
         make_directory(given + "\\sub\\deep");
         expect(fatal(write_text(given + "\\file", "given") && write_text(given + "\\sub\\deep\\file", "deep")));
         expect(fatal(write_text(shown + "\\file", "shown") && write_text(shown + "\\spare", "spare")));
+        expect(fatal(make_directory(given + "\\kept") && write_text(given + "\\kept\\file", "kept")));
         expect(fatal(write_text(outside + "\\secret", "secret") && write_text(outside + "\\second", "second")));
         for (const char* tag : { "confined", "free" }) write_text(outside + "\\spare-" + tag, "spare");
         expect(fatal(write_text(staging + "\\moved", "moved")));
@@ -751,7 +754,7 @@ struct outside_things {
     std::string run_the_tries(const char* report_name, const char* tag, kal_uintptr flags) {
         offer_on_the_clipboard();
         listen_in_given(tag);
-        std::vector<std::string> read_only{ shown };
+        std::vector<std::string> read_only{ shown, given + "\\kept" };
         for (const wchar_t* tool : { L"node.exe", L"python.exe" }) {
             wchar_t found[1024];
             const DWORD n = os().search_path(nullptr, tool, nullptr, 1024, found, nullptr);
@@ -764,12 +767,12 @@ struct outside_things {
         // A directory this user may not change, and that containers do not have, cannot be given: then without the tools.
         if (t.error == kal_err_permission) {
             std::printf("--- %s: the tools' directories cannot be given by this user (%d)\n", tag, t.error);
-            read_only = { shown };
+            read_only = { shown, given + "\\kept" };
             began = kal_time_monotonic();
             t = start(command_of("tries", words(report_name, tag)), { given }, read_only, given, flags);
         }
         std::printf("--- %s: the start took %.0f ms with %zu directories of tools\n", tag, static_cast<double>(kal_time_monotonic() - began) / 1e6,
-                    read_only.size() - 1);
+                    read_only.size() - 2);
         const int status = finished(t, 600 * kSecond);
         std::printf("--- %s: started %d, ended %d\n%s", tag, t.error, status, read_text(given + "\\" + report_name).c_str());
         std::fflush(stdout);
@@ -937,10 +940,12 @@ child leaves{"leaves", [](std::vector<std::string>) {
     return CreateProcessW(nullptr, w.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) ? 0 : 1;
 }};
 child asked{"asked", [](std::vector<std::string> a) {
+    // <where to say it is ready> <a file made in its grant meanwhile> <a file moved into it meanwhile>
     const kal_u32* word = kal_process_stop_requested();
     write_text(a.at(0), "ready");
     for (int i = 0; i < 1200 && word && *static_cast<const volatile kal_u32*>(word) == 0; ++i) Sleep(50);
-    return word && *word ? 42 : 43;
+    if (!word || !*word) return 43;
+    return 40 + (read_text(a.at(1)) == "later" ? 2 : 0) + (read_text(a.at(2)) == "moved" ? 4 : 0);
 }};
 
 UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs", [] {
@@ -957,12 +962,18 @@ UTest what_a_unit_keeps{"what_was_given_stays_while_a_program_of_the_unit_runs",
     expect(gone) << "not taken back when the unit's last program ended:" << differences(before, lists_of(s.top));
 
     // A request to end reaches a program in a container, which takes it over.
-    const std::string ready = given + "\\ready";
-    const started t = start(command_of("asked", { ready }), { given }, {}, given, KAL_SPAWN_CONFINE);
+    const std::string ready = given + "\\ready", later = given + "\\later", moved = given + "\\moved";
+    write_text(s.dir("elsewhere") + "\\moved", "moved");
+    const started t = start(command_of("asked", { ready, later, moved }), { given }, {}, given, KAL_SPAWN_CONFINE);
     expect(fatal(t.error == kal_ok));
     for (int i = 0; i < 300 && read_text(ready).empty(); ++i) Sleep(100);
+    write_text(later, "later");
+    expect(os().move(wide(s.top + "\\elsewhere\\moved").c_str(), wide(moved).c_str(), 0) != 0);
+    // Another start with the same grant comes and goes meanwhile, and takes only its own.
+    expect(finished(start(command_of("ends", {}), { given }, {}, given, KAL_SPAWN_CONFINE)) == 7);
     kal_process_terminate(t.p);
     const int status = finished(t);
+    // What is made in a grant is reached; what is moved into it keeps the list it had (docs/design.md).
     expect(status == 42) << "it ended with " << status;
 
     // A unit of the caller's holds it, bound to this program, and ends it.
