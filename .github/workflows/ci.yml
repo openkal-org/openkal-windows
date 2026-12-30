@@ -390,6 +390,8 @@ jobs:
           $at = 'C:\Users\Public\openkal-confined'
           New-Item -ItemType Directory -Force $at | Out-Null
           Copy-Item $exe.FullName "$at\case.exe"
+          # A tool in a directory this user may change the list of, beside the program that looks for it.
+          Copy-Item (Get-Command node.exe).Source "$at\node.exe"
           $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
           New-LocalUser held -Password $password | Out-Null
           Add-LocalGroupMember Users held
@@ -797,6 +799,28 @@ jobs:
         with:
           name: aarch64-windows-gnu
           path: out
+      # A client's Windows and a user who is no administrator: what a person's own machine is, mostly. That user may
+      # change neither the list of the drive's top nor of the directory of the profiles.
+      - name: An ordinary user's program is confined
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $at = 'C:\Users\Public\openkal-confined'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item out\tests\a_confined_program_has_what_it_is_given.exe "$at\case.exe"
+          Copy-Item (Get-Command node.exe).Source "$at\node.exe"
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser held -Password $password | Out-Null
+          Add-LocalGroupMember Users held
+          icacls $at /grant 'held:(OI)(CI)F' | Out-Null
+          $as = [pscredential]::new("$env:COMPUTERNAME\held", $password)
+          $run = Start-Process "$at\case.exe" -Credential $as -LoadUserProfile -UseNewEnvironment -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\out.txt" -RedirectStandardError "$at\err.txt"
+          Get-Content "$at\out.txt", "$at\err.txt"
+          if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +a_confined_program_has_what_it_is_given' "$at\out.txt")) { throw 'nothing was confined' }
+
       - name: Every program, on the machine it was built for
         env:
           OPENKAL_CONFORMANCE_SECRET: '1'
