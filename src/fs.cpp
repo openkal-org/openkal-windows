@@ -845,6 +845,14 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
                 kal_uintptr flags, kal_file* out) {
     if (flags & KAL_OPEN_ANONYMOUS) return anonymous_file(len, out);
     const okw::directory root(base.h);
+    if (okw::confine::inside_a_container() && !root) {   // TEMPORARY
+        okw::confine::trace("no directory", GetLastError());
+        wchar_t cwd[600]; const DWORD k = GetCurrentDirectoryW(600, cwd); char b[80]; DWORD from = k > 60 ? k - 60 : 0, at = 0;
+        for (DWORD c = from; c < k && at < 70; ++c) b[at++] = static_cast<char>(cwd[c]);
+        b[at] = 0; okw::confine::trace(b, k);
+        HANDLE h = CreateFileW(cwd, FILE_READ_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        okw::confine::trace("attributes only", h == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+    }
     if (!root || out == nullptr || !okw::acceptable(name, len)) return kal_err_invalid;
     okw::etc::before(root);
 
@@ -916,6 +924,7 @@ int kal_fs_open(kal_dir base, const char* name, kal_uintptr len,
     const long r = open_relative(root, name, len, access, disposition,
                                  okw::file_non_directory_file, &h);
     if (!okw::ok(r)) {
+        if (okw::confine::inside_a_container()) okw::confine::trace("open status", static_cast<unsigned long>(r));   // TEMPORARY
         const int e = okw::refused(r, root);
         if (rights && (e == kal_err_not_found || e == kal_err_not_directory)) asked(root, false, name, len);
         return e;
