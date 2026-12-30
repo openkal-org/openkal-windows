@@ -1325,6 +1325,7 @@ int kal_process_spawn(const kal_spawn* how,
                                      block.w, cwd, &startup, &info);
             // Read before the handles are put back, which may set it again.
             if (!started) refusal = GetLastError();
+            if (!started && confined) okw::confine::trace("create", refusal);
         }
     }
     if (failed != kal_ok) return failed;

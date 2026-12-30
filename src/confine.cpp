@@ -31,6 +31,8 @@
 
 namespace okw { bool node_identity(void* h, kal_u64 out[2]); }  // fs.cpp
 
+namespace okw::confine { void trace(const char*, unsigned long); }
+
 namespace {
 
 // --- identifiers -------------------------------------------------------------
@@ -271,6 +273,7 @@ int set_entries(HANDLE h, const sid& who, const entry_of_list* add, unsigned add
     put16(list + 4, written);
     put16(list + 6, 0);
     const long r = okw::NtSetSecurityObject(h, okw::dacl_security_information, sd);
+    if (!okw::ok(r)) okw::confine::trace("set security", r);
     return okw::ok(r) ? kal_ok : okw::translate_nt(r);
 }
 
@@ -622,7 +625,7 @@ bool runs_in(const sid& who) {
 void sweep() {
     HKEY_ records = nullptr;
     if (calls().open_key(current_user(), kRecords, 0, KEY_READ_, &records) != 0) return;
-    constexpr DWORD kMany = 64;
+    constexpr DWORD kMany = 256;
     bytes names;
     DWORD n = 0;
     if (!names.room(kMany * 48 * sizeof(wchar_t))) { calls().close_key(records); return; }
@@ -764,6 +767,16 @@ okw_uptr final_dos_name(void* h, wchar_t* out, okw_uptr cap) {
 
 namespace okw::confine {
 
+void trace(const char* what, unsigned long code) {   // TEMPORARY, for one CI run
+    char line[128]; okw_uptr at = 0;
+    for (const char* p = "trace: "; *p; ++p) line[at++] = *p;
+    for (; *what && at < 100; ++what) line[at++] = *what;
+    line[at++] = ' ';
+    for (int shift = 28; shift >= 0; shift -= 4) line[at++] = "0123456789abcdef"[(code >> shift) & 15];
+    line[at++] = '\n';
+    DWORD n = 0; WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(at), &n, nullptr);
+}
+
 bool inside_a_container() {
     static volatile long long answer = 0;   // 0 not asked, 1 no, 2 yes
     long long a = okw::atomic::load(&answer);
@@ -894,14 +907,14 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
         if (!open_already && !add(s, kNullDevice, nullptr, 0)) return kal_err_no_memory;
     }
 
+    s.recorded = true;    // from here what is left of it is removed with the rest
     if (!write_record(s)) return kal_err_not_supported;
-    s.recorded = true;
     void* registered = nullptr;
-    if (calls().create_profile(s.name, s.name, L"a program openkal started", nullptr, 0, &registered) < 0) return kal_err_not_supported;
+    if (const long hr = calls().create_profile(s.name, s.name, L"a program openkal started", nullptr, 0, &registered); hr < 0) { trace("profile", hr); return kal_err_not_supported; }
     if (registered) calls().free_sid(registered);
     s.profiled = true;
     for (okw_u32 i = 0; i < s.count; ++i)
-        if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) return rc;
+        if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) { trace("apply kind", s.entries[i].kind); trace("apply rc", rc); return rc; }
     return kal_ok;
 }
 
@@ -918,8 +931,10 @@ int held::enter(HANDLE process) {
     // it, and the container's own boundary is what holds.
     DWORD limits = 0xffu;   // every JOB_OBJECT_UILIMIT_*
     const bool limited = SetInformationJobObject(s.job, 4 /* JobObjectBasicUIRestrictions */, &limits, sizeof limits) != 0;
+    trace("ui limits", limited ? 1 : GetLastError());
     if (!AssignProcessToJobObject(s.job, process)) {
         const DWORD why = GetLastError();
+        trace("assign", why);
         limits = 0;
         if (!limited || !SetInformationJobObject(s.job, 4, &limits, sizeof limits) || !AssignProcessToJobObject(s.job, process))
             return okw::translate_win32(why);

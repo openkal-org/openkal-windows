@@ -7,6 +7,8 @@
 
 namespace okw::confine {
 
+void trace(const char* what, unsigned long code);
+
 // Whether this program is itself in a container: it then makes its pipes where a container may (channel.cpp), and
 // holds nothing it starts in one of its own, since a program it starts is in its container already.
 bool inside_a_container();
