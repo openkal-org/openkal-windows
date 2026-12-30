@@ -780,7 +780,10 @@ int anonymous_file(kal_uintptr len, kal_file* out) {
         path[at++] = L"0123456789abcdef"[b & 15];
     }
     path[at] = 0;
-    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+    // In a container the file is in the start's own folder, which is removed when the start is over while another
+    // program may still hold the file: removing it is left open to that, or the folder stays (measured).
+    const DWORD shared = okw::confine::inside_a_container() ? static_cast<DWORD>(FILE_SHARE_DELETE) : 0u;
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, shared, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
     out->h = okw::pack(h);

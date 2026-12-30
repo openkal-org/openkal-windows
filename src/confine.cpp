@@ -1100,6 +1100,15 @@ int held::enter(HANDLE process) {
             return okw::translate_win32(why);
     }
     s.pid = GetProcessId(process);
+    // IT PUTS NO BOX ON THE PERSON'S DESKTOP. A program that cannot start in a container is reported by this system
+    // with a box that waits for a person, which every program of the session then sees by its title, another confined
+    // one among them (measured: `schtasks.exe - Application Error'). With the mode inherited by what it starts, the
+    // start of such a program fails and says nothing.
+    using set_fn = long (OKW_API*)(HANDLE, int, void*, unsigned long);
+    if (const auto set = reinterpret_cast<set_fn>(okw::system_function(L"ntdll.dll", "NtSetInformationProcess"))) {
+        DWORD mode = 2;   // the bit for critical errors clear, so they are failed; no box for a fault
+        (void)set(process, 12 /* ProcessDefaultHardErrorMode */, &mode, sizeof mode);
+    }
     return kal_ok;
 }
 

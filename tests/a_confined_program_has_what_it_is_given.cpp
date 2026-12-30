@@ -70,6 +70,7 @@ struct calls_t {
     int (OKW_API* window_text)(HANDLE, LPWSTR, int) = call<decltype(window_text)>(L"user32.dll", "GetWindowTextW");
     int (OKW_API* class_name)(HANDLE, LPWSTR, int) = call<decltype(class_name)>(L"user32.dll", "GetClassNameW");
     HANDLE (OKW_API* console_window)() = call<decltype(console_window)>(L"kernel32.dll", "GetConsoleWindow");
+    UINT (OKW_API* error_mode)() = call<decltype(error_mode)>(L"kernel32.dll", "GetErrorMode");
     DWORD (OKW_API* window_owner)(HANDLE, DWORD*) = call<decltype(window_owner)>(L"user32.dll", "GetWindowThreadProcessId");
     BOOL (OKW_API* enum_windows)(BOOL (OKW_API*)(HANDLE, long long), long long) = call<decltype(enum_windows)>(L"user32.dll", "EnumWindows");
     DWORD (OKW_API* search_path)(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPWSTR, LPWSTR*) = call<decltype(search_path)>(L"kernel32.dll", "SearchPathW");
@@ -602,6 +603,7 @@ child tries{"tries", [](std::vector<std::string> a) {
         r.say("+reach itself by the loopback", connects(loopback(port)));
         r.say("+be reached by a program it starts", run(line_of("connects-back", { std::to_string(port) }), given));
     }
+    r.say("?what fails in it fails without a box", std::string((os().error_mode() & 1u) != 0 ? "yes" : "no"));
     r.say("?the null device read", can_open("NUL", GENERIC_READ));
     r.say("?the null device written", can_open("NUL", GENERIC_WRITE));
     r.say("?cmd > nul", run("cmd.exe /c echo x> nul && echo passed", given));
@@ -864,6 +866,7 @@ UTest confined_has_what_it_is_given{"a_confined_program_has_what_it_is_given", [
         const auto it = m.find(k);
         return it == m.end() ? std::string("not said") : it->second;
     };
+    expect(is_yes(at(held, "?what fails in it fails without a box"))) << "a confined program may put a box on the desktop";
     expect(!is_yes(at(held, "?a host by its number (1.1.1.1:443)"))) << "a network of its own reaches a host";
     expect(!is_yes(at(held, "?a host by its name (github.com:443)"))) << "a network of its own reaches a host";
     if (is_yes(at(free, "?a host by its name (github.com:443)")))
@@ -1171,7 +1174,8 @@ child shares{"shares", [](std::vector<std::string> a) {
     r.say("+answer on it", sends(later, "seen"));
     r.say("+what its starter wrote in that memory afterwards", receives(control, handles) == "written" && second.read(1024) == "the host saw it");
 
-    // A connection to a listener of its starter's, on which it says nothing before it is handed memory.
+    // A connection to a listener of its starter's, on which it says nothing before it is handed memory. Its starter
+    // accepts once it is told there is one to accept.
     kal_place at{};
     at.size = sizeof at;
     at.dir = d;
@@ -1179,6 +1183,7 @@ child shares{"shares", [](std::vector<std::string> a) {
     at.len = a.at(1).size();
     kal_conn reached{};
     const int e = kal_timeout_conn_open(kMessages, &at, 10 * kSecond, &reached);
+    sends(control, e == kal_ok ? "reached" : "not reached");
     memory fifth;
     text = e == kal_ok ? receives(reached, handles) : "(open " + std::to_string(e) + ")";
     r.say("+memory over a connection to a listener", e == kal_ok && taken(text, handles, fifth, "seen") == "over a listener" ? std::string("yes") : "no: " + text);
@@ -1251,11 +1256,14 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     const kal_preopen grants[2] = { { d, given.data(), given.size() }, { opened(shown, true), shown.data(), shown.size() } };
     const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE };
     const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
-    // Named values of its starter's choosing, and none of this system's: what a plugin's host passes.
-    const char* values[1] = { "OKW_GIVEN=1" };
-    const kal_uintptr value_lengths[1] = { 11 };
+    // Named values of its starter's choosing: one of its own, and the system's directory, without which this system
+    // gives no program a socket, and so no name to listen at (net.cpp). What a start in a container needs beyond
+    // that, the implementation supplies.
+    const std::string root = "SystemRoot=" + variable("SystemRoot");
+    const char* values[2] = { "OKW_GIVEN=1", root.c_str() };
+    const kal_uintptr value_lengths[2] = { 11, root.size() };
     started t;
-    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), values, value_lengths, 1, &streams, &t.p);
+    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), values, value_lengths, 2, &streams, &t.p);
     expect(fatal(t.error == kal_ok)) << "started " << t.error;
     close(far);
 
@@ -1279,7 +1287,8 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
         second.put("the host saw it", 1024);
         if (!sends(control, "written")) return;
         kal_conn accepted{};
-        if (const int e = kal_timeout_accept(listener, 30 * kSecond, &accepted); e != kal_ok) { heard = "no connector: " + std::to_string(e); return; }
+        if (const std::string told = receives(control, handles); told != "reached") return;
+        if (const int e = kal_conn_accept(listener, &accepted); e != kal_ok) { heard = "not accepted: " + std::to_string(e); return; }
         if (fifth.make("over a listener") && sends(accepted, "fifth", { fifth.handle() })) receives(accepted, handles);
         close(accepted);
         close(near);
