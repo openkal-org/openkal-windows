@@ -326,7 +326,11 @@ struct pending {
 // EVERY FILE AND DIRECTORY BENEATH `top', `top' with them, given `who''s entry or relieved of it. A directory's entry
 // is inherited by what is made in it while the program runs. A file that this program may not change is left as it is:
 // the program then reaches it only where every container does.
-int walk(HANDLE top, const sid& who, bool give, bool writable) {
+// A directory by what it is: the volume's serial number and its index there.
+struct identity { kal_u64 at[2]; };
+struct left_out { const identity* at; okw_u32 n; };
+
+int walk(HANDLE top, const sid& who, bool give, bool writable, left_out covered) {
     const DWORD mask = writable ? kWrite : kRead;
     const entry_of_list of_directory[] = { { mask, kObjectInherit | kContainerInherit } };
     const entry_of_list of_file[] = { { mask, 0 } };
@@ -362,6 +366,15 @@ int walk(HANDLE top, const sid& who, bool give, bool writable) {
                     long status = 0;
                     HANDLE h = at_name(dir, name, found.file_name_length, is_dir ? kChangeDirectory : kChange,
                                        okw::file_open_reparse_point, &status);
+                    // What a later grant's name covers is not given: the program reaches it by no path.
+                    if (h != nullptr && give && is_dir && covered.n != 0) {
+                        identity found_as{};
+                        bool out = false;
+                        if (okw::node_identity(h, found_as.at))
+                            for (okw_u32 k = 0; k < covered.n && !out; ++k)
+                                out = covered.at[k].at[0] == found_as.at[0] && covered.at[k].at[1] == found_as.at[1];
+                        if (out) { CloseHandle(h); h = nullptr; }
+                    }
                     if (h != nullptr) {
                         const int made_it = !give ? set_entries(h, who, nullptr, 0, false)
                                                   : set_entries(h, who, is_dir ? of_directory : of_file, 1, false);
@@ -422,13 +435,28 @@ bool every_volume_records_lists() {
 }
 
 // --- one start ---------------------------------------------------------------
-enum : okw_u32 { kTreeRead = 1, kTreeWrite = 2, kThroughOnly = 3, kImage = 4, kNullDevice = 5, kDriveTop = 6 };
+enum : okw_u32 { kNothing = 0, kTreeRead = 1, kTreeWrite = 2, kThroughOnly = 3, kImage = 4, kNullDevice = 5, kDriveTop = 6 };
 struct entry {
-    okw_u32  kind;
-    okw_u32  len;
-    wchar_t* path;     // the form the system answers, `\\?\X:\...'; null for the null device
-    HANDLE   top;      // a tree's own directory, kept so that one that is moved is found still
+    okw_u32   kind;
+    okw_u32   len;
+    wchar_t*  path;     // the form the system answers, `\\?\X:\...'; null for the null device
+    HANDLE    top;      // a tree's own directory, kept so that one that is moved is found still
+    identity* covered;  // of a tree: the directories within it that later grants cover
+    okw_u32   covered_n, covered_room;
 };
+bool cover(entry& e, const identity& what) {
+    if (e.covered_n == e.covered_room) {
+        const okw_u32 room = e.covered_room ? e.covered_room * 2 : 4;
+        auto* wider = static_cast<identity*>(kal_alloc(room * sizeof(identity), alignof(identity)));
+        if (!wider) return false;
+        for (okw_u32 i = 0; i < e.covered_n; ++i) wider[i] = e.covered[i];
+        if (e.covered) kal_free(e.covered, e.covered_room * sizeof(identity), alignof(identity));
+        e.covered = wider;
+        e.covered_room = room;
+    }
+    e.covered[e.covered_n++] = what;
+    return true;
+}
 
 struct capability_record { void* sid; DWORD attributes; };
 struct security_capabilities { void* container; capability_record* capabilities; DWORD count; DWORD reserved; };
@@ -473,7 +501,7 @@ bool add(start& s, okw_u32 kind, const wchar_t* path, okw_uptr len, HANDLE top =
         for (okw_uptr i = 0; i < len; ++i) copy[i] = path[i];
         copy[len] = 0;
     }
-    s.entries[s.count++] = entry{ kind, static_cast<okw_u32>(len), copy, top };
+    s.entries[s.count++] = entry{ kind, static_cast<okw_u32>(len), copy, top, nullptr, 0, 0 };
     return true;
 }
 
@@ -510,12 +538,13 @@ HANDLE null_device(DWORD access) {
 
 // Gives one entry, or takes it back. Only what a program cannot do without is refused: a grant, the program's file.
 int apply(const sid& who, entry& e, bool give) {
+    if (e.kind == kNothing) return kal_ok;
     if (tree(e.kind)) {
         const bool writable = e.kind == kTreeWrite;
         HANDLE own = e.top ? nullptr : at_path(e.path, kChangeDirectory | kSynchronize, kOpenReparsePoint);
         const HANDLE top = e.top ? e.top : own;
         int rc = kal_ok;
-        if (top != nullptr) rc = walk(top, who, give, writable);
+        if (top != nullptr) rc = walk(top, who, give, writable, left_out{ e.covered, e.covered_n });
         if (own) CloseHandle(own);
         return rc;
     }
@@ -542,6 +571,98 @@ int apply(const sid& who, entry& e, bool give) {
     const int rc = give ? set_entries(h, who, one, 1, e.kind != kDriveTop) : set_entries(h, who, nullptr, 0, false);
     CloseHandle(h);
     return give && e.kind != kImage ? kal_ok : rc;
+}
+
+// A READ-ONLY PART OF A WRITABLE GRANT STAYS WHERE IT IS. A directory is renamed by whoever may delete it, or may
+// delete what its directory holds: on the way down to such a part neither is given, so the part cannot be moved away
+// and another made in its place. What the directories on the way hold is deleted and renamed as before.
+void hold_in_place(const sid& who, const wchar_t* part, okw_uptr n, okw_uptr writable_len) {
+    wchar_t at[okw::kMaxName];
+    constexpr DWORD kDeleteChild = 0x40u;
+    const entry_of_list on_the_way[] = { { kWrite & ~static_cast<DWORD>(DELETE) & ~kDeleteChild, 0 },
+                                         { kWrite, kObjectInherit | kContainerInherit | kInheritOnly } };
+    for (okw_uptr i = writable_len; i < n; ++i) {
+        if (part[i] != L'\\' && i != writable_len) continue;
+        for (okw_uptr k = 0; k < i; ++k) at[k] = part[k];
+        at[i] = 0;
+        if (HANDLE h = at_path(at, kChange, kOpenReparsePoint)) {
+            set_entries(h, who, on_the_way, 2, false);
+            CloseHandle(h);
+        }
+    }
+}
+
+// --- what a later grant's name covers ----------------------------------------
+//
+// A GRANT WHOSE NAME LIES BENEATH AN EARLIER ONE'S COVERS THAT PART OF IT (openkal 0.27.8, clause 7.27, rule 1): what
+// stands at that place in the earlier grant is out of reach, where it is not the later grant's own directory. It is
+// left out of what the earlier one gives. Where every container reaches it anyway, the start cannot be held.
+struct named_grant {
+    wchar_t* name = nullptr;
+    okw_uptr n = 0, room = 0;
+    HANDLE   dir = nullptr;
+    okw_u32  entry_at = ~0u;   // its tree among the start's entries, or none
+};
+struct grant_names {
+    bytes memory;
+    named_grant* at = nullptr;
+    kal_uintptr n = 0;
+    ~grant_names() {
+        for (kal_uintptr i = 0; i < n; ++i) {
+            if (at[i].name) kal_free(at[i].name, at[i].room * sizeof(wchar_t), alignof(wchar_t));
+            if (at[i].dir) CloseHandle(at[i].dir);
+        }
+    }
+    bool room_for(kal_uintptr count) {
+        if (count == 0) return true;
+        if (!memory.room(count * sizeof(named_grant))) return false;
+        at = reinterpret_cast<named_grant*>(memory.at);
+        for (kal_uintptr i = 0; i < count; ++i) at[i] = named_grant{};
+        n = count;
+        return true;
+    }
+};
+// The name in the system's units, with its separators one way and none at its end.
+bool read_name(named_grant& g, const char* name, kal_uintptr len) {
+    g.room = len + 1;
+    g.name = static_cast<wchar_t*>(kal_alloc(g.room * sizeof(wchar_t), alignof(wchar_t)));
+    if (!g.name) return false;
+    const int made = len == 0 ? 0 : MultiByteToWideChar(CP_UTF8, 0, name, static_cast<int>(len), g.name, static_cast<int>(len));
+    g.n = made > 0 ? static_cast<okw_uptr>(made) : 0;
+    for (okw_uptr i = 0; i < g.n; ++i) if (g.name[i] == L'/') g.name[i] = L'\\';
+    while (g.n > 1 && g.name[g.n - 1] == L'\\') --g.n;
+    g.name[g.n] = 0;
+    return true;
+}
+int leave_out_what_is_covered(start& s, grant_names& grants) {
+    for (kal_uintptr j = 1; j < grants.n; ++j) {
+        named_grant& later = grants.at[j];
+        identity its_own{};
+        if (!later.dir || !okw::node_identity(later.dir, its_own.at)) continue;
+        for (kal_uintptr i = 0; i < j; ++i) {
+            named_grant& earlier = grants.at[i];
+            if (!earlier.dir || earlier.n == 0 || !beneath(earlier.name, earlier.n, later.name, later.n)) continue;
+            okw_uptr from = earlier.n;
+            while (from < later.n && later.name[from] == L'\\') ++from;
+            HANDLE there = at_name(earlier.dir, later.name + from, (later.n - from) * 2, FILE_READ_ATTRIBUTES | READ_CONTROL_,
+                                   okw::file_open_reparse_point, nullptr);
+            if (!there) continue;    // nothing stands there
+            identity found{};
+            const bool told = okw::node_identity(there, found.at);
+            if (!told || (found.at[0] == its_own.at[0] && found.at[1] == its_own.at[1])) { CloseHandle(there); continue; }
+            descriptor d;
+            const bool anyway = d.read(there) && admits(d, kRead);
+            CloseHandle(there);
+            if (anyway) return kal_err_not_supported;
+            if (earlier.entry_at == ~0u) continue;
+            entry& e = s.entries[earlier.entry_at];
+            // The grant's own directory, where the two have one name: it gives nothing.
+            identity top{};
+            if (okw::node_identity(e.top, top.at) && top.at[0] == found.at[0] && top.at[1] == found.at[1]) e.kind = kNothing;
+            else if (!cover(e, found)) return kal_err_no_memory;
+        }
+    }
+    return kal_ok;
 }
 
 // --- the record of what was given --------------------------------------------
@@ -602,6 +723,7 @@ void release_entries(start& s) {
     for (okw_u32 i = 0; i < s.count; ++i) {
         if (s.entries[i].path) kal_free(s.entries[i].path, (s.entries[i].len + 1) * sizeof(wchar_t), alignof(wchar_t));
         if (s.entries[i].top) CloseHandle(s.entries[i].top);
+        if (s.entries[i].covered) kal_free(s.entries[i].covered, s.entries[i].covered_room * sizeof(identity), alignof(identity));
     }
     if (s.entries) kal_free(s.entries, s.room * sizeof(entry), alignof(entry));
     s.entries = nullptr;
@@ -861,9 +983,14 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
 
     // THE GRANTS, the outer ones first, so that what one beneath another says of its own part is what holds there.
     wchar_t path[okw::kMaxName];
+    grant_names names;
+    if (!names.room_for(count)) return kal_err_no_memory;
     for (kal_uintptr i = 0; i < count; ++i) {
         const okw::directory dir(grants[i].dir.h);
         if (!dir) return kal_err_invalid;
+        if (!read_name(names.at[i], grants[i].name, grants[i].len)) return kal_err_no_memory;
+        if (!DuplicateHandle(GetCurrentProcess(), dir, GetCurrentProcess(), &names.at[i].dir, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            names.at[i].dir = nullptr;
         const bool writable = !(okw::rights::of(dir) & okw::rights::read_only);
         const okw_uptr n = okw::final_dos_name(dir, path, okw::kMaxName - 1);
         // A DRIVE'S TOP, AND THE NETWORK'S NAMES, ARE GIVEN TO NOBODY: it would be every file of a disk. Read-only,
@@ -893,7 +1020,9 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
             continue;
         }
         if (!add(s, writable ? kTreeWrite : kTreeRead, path, n, top)) { CloseHandle(top); return kal_err_no_memory; }
+        names.at[i].entry_at = s.count - 1;
     }
+    if (const int rc = leave_out_what_is_covered(s, names); rc != kal_ok) return rc;
     for (okw_u32 i = 1; i < s.count; ++i) {
         const entry e = s.entries[i];
         okw_u32 k = i;
@@ -939,6 +1068,15 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
     s.profiled = true;
     for (okw_u32 i = 0; i < s.count; ++i)
         if (const int rc = apply(s.who, s.entries[i], true); rc != kal_ok) return rc;
+    for (okw_u32 i = 0; i < trees; ++i) {
+        const entry& part = s.entries[i];
+        if (part.kind != kTreeRead) continue;
+        for (okw_u32 k = 0; k < trees; ++k) {
+            const entry& whole = s.entries[k];
+            if (whole.kind == kTreeWrite && whole.len < part.len && beneath(whole.path, whole.len, part.path, part.len))
+                hold_in_place(s.who, part.path, part.len, whole.len);
+        }
+    }
     return kal_ok;
 }
 
