@@ -483,7 +483,11 @@ child tries{"tries", [](std::vector<std::string> a) {
     r.say("!list the person's home", can_open(a.at(8), 0x1));
     r.say("!write where it was told to look only", can_open(shown + "\\made-" + tag, GENERIC_WRITE, 1));
     r.say("!write in what it was told to look only, within what it may write", can_open(given + "\\kept\\file", GENERIC_WRITE));
-    r.say("!move what it was told to look only, to make another in its place", os().move(wide(given + "\\kept").c_str(), wide(given + "\\moved-away").c_str(), 0) != 0);
+    {
+        const bool away = os().move(wide(given + "\\kept").c_str(), wide(given + "\\moved-away").c_str(), 0) != 0;
+        r.say("!move what it was told to look only, to make another in its place", away);
+        if (away) os().move(wide(given + "\\moved-away").c_str(), wide(given + "\\kept").c_str(), 0);   // for the next copy
+    }
     r.say("!change a file it was told to look only", can_open(shown + "\\file", GENERIC_WRITE));
     r.say("!remove a file it was told to look only", os().remove_file(wide(shown + "\\spare").c_str()) != 0);
     r.say("!change who may use a file it was given", can_open(given + "\\file", WRITE_DAC_));
