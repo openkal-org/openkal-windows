@@ -1132,6 +1132,10 @@ child shares{"shares", [](std::vector<std::string> a) {
     if (handles.size() != 2 || handles[1].kind != KAL_KIND_CONN) return 3;
     const kal_conn control{ handles[1].h };
 
+    wchar_t temp[512]{};
+    GetTempPathW(512, temp);
+    r.say("?where its files without a name are made", narrow(temp));
+
     // Its own memory and a connection of its own, to the starter.
     memory second;
     kal_conn mine{}, theirs{};
@@ -1233,8 +1237,11 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     const kal_preopen grants[2] = { { d, given.data(), given.size() }, { opened(shown, true), shown.data(), shown.size() } };
     const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE };
     const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
+    // Named values of its starter's choosing, and none of this system's: what a plugin's host passes.
+    const char* values[1] = { "OKW_GIVEN=1" };
+    const kal_uintptr value_lengths[1] = { 11 };
     started t;
-    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), values, value_lengths, 1, &streams, &t.p);
     expect(fatal(t.error == kal_ok)) << "started " << t.error;
     close(far);
 
