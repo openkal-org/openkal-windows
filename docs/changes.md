@@ -17,8 +17,8 @@ Newest first, as the README kept them before it was shortened; the README states
 - A later grant covers its name in an earlier one (clause 7.27, rule 1): that part is not walked for the earlier grant, a read-only
   grant within a writable one is held in place, and a start where the part admits every container is refused.
 - What is sent to a program in a container is put into it, from the first message: a sender knows such a receiver from the pair it
-  made, the end it gave at a start or in a message, and the connector it accepted; one that gave up its rights, and runs as
-  low as the receiver, puts it in as well.
+  made, the end it gave at a start or in a message, and the connector it accepted. It holds the
+  receiver from then on, and so has it also after it gave up its own rights, as a machine's processors do.
 - **What a message names is held against who wrote it** (`src/channel.cpp`, `other_end`). A handle is taken out of the program its message
   names, and a program that is not confined can open every program of the person's: a confined one named another, and had its handles
   or the program itself from whoever passed the message on. The system says who wrote at the end that made a pipe; of the other end

@@ -29,8 +29,8 @@
 // the count is marked with `kPlaced', and the second word names the receiver. The sender knows the receiver
 // by what it received from it, so such a program speaks before it is given a handle. Values that somebody else
 // says are the receiver's own are believed by a program below medium integrity alone, which is what whoever
-// it speaks to is above; any other is told `kal_err_io'. One in a container is given them by whoever is not in it, who may
-// have given up their rights and be no higher (0.24.14).
+// it speaks to is above; any other is told `kal_err_io'. One in a container is given them by whoever is not in it, also after they
+// gave up their rights themselves (0.24.14, `receivers').
 //
 // WHOM A MESSAGE NAMES IS NOT BELIEVED, but held against who is at the other end (0.24.14, `other_end'). A confined
 // program names any program of the person's it likes, and one that is not confined can open them all: it took what the
@@ -264,7 +264,30 @@ kal_u32 kept_in(volatile long long* table, kal_conn c) {
     const auto at = okw::within_bound(pipe) ? static_cast<kal_u64>(okw::atomic::load(&table[okw::slot_of(pipe)])) : 0;
     return (at & kGenerationBits) == (c.h & kGenerationBits) ? static_cast<kal_u32>(at) : 0;
 }
-void spoke(kal_conn c, kal_u32 process) { kept_at(speakers(), c, process); }
+
+// THE PROGRAM ITSELF, WHERE IT IS IN A CONTAINER THIS ONE IS NOT IN (0.24.14): what is sent to it is put into it, and a program that gives
+// up its rights opens nobody after that, those in containers among them. It is held from when it is known until the connection
+// goes, or somebody else speaks.
+volatile long long* receivers() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+void held_for(kal_conn c, HANDLE program) {
+    HANDLE pipe = okw::unpack(c.h);
+    if (!okw::within_bound(pipe)) { if (program != nullptr) CloseHandle(program); return; }
+    if (const long long before = okw::atomic::exchange(&receivers()[okw::slot_of(pipe)], reinterpret_cast<long long>(program)); before != 0)
+        CloseHandle(reinterpret_cast<HANDLE>(before));
+}
+void spoke(kal_conn c, kal_u32 process) {
+    if (process != 0 && kept_in(speakers(), c) == process) return;
+    kept_at(speakers(), c, process);
+    HANDLE program = process == 0 ? nullptr : OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    if (program != nullptr) {
+        const kal_u32 its = standing_of(program) & ~kLevel;
+        if (its == 0 || its == (standing_of(GetCurrentProcess()) & ~kLevel)) { CloseHandle(program); program = nullptr; }
+    }
+    held_for(c, program);
+}
 
 // WHO HOLDS THE OTHER END, as far as whoever gave it away said (`standing'): what is at the end that made a pipe has no
 // other way to be known from the one that opened it.
@@ -332,12 +355,14 @@ kal_u32 said_of(HANDLE end) {
 // The program at the other end where the handles have to be put into it, or null. The caller closes it.
 HANDLE placed_into(kal_conn c, kal_u32* id) {
     if ((*id = kept_in(speakers(), c)) == 0) return nullptr;
-    HANDLE receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
+    HANDLE receiver = nullptr;
+    const auto kept = reinterpret_cast<HANDLE>(okw::atomic::load(&receivers()[okw::slot_of(okw::unpack(c.h))]));
+    if (kept != nullptr && GetProcessId(kept) == *id)
+        return DuplicateHandle(GetCurrentProcess(), kept, GetCurrentProcess(), &receiver, 0, FALSE, DUPLICATE_SAME_ACCESS) ? receiver : nullptr;
+    receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
     if (receiver == nullptr) return nullptr;
-    // One in a container opens nobody outside of it, be they as low as itself: a program that gave up its rights puts them in as well.
-    const kal_u32 level = integrity(receiver), its = standing_of(receiver) & ~kLevel;
-    const bool apart = its != 0 && its != (standing_of(GetCurrentProcess()) & ~kLevel);
-    if (level < kMediumIntegrity && (apart || level < integrity(GetCurrentProcess()))) return receiver;
+    const kal_u32 level = integrity(receiver);
+    if (level < kMediumIntegrity && level < integrity(GetCurrentProcess())) return receiver;
     CloseHandle(receiver);
     return nullptr;
 }
@@ -620,6 +645,7 @@ void okw_channel_close(kal_conn c) {
         okw::atomic::store(&holders()[okw::slot_of(pipe)], 0);
         okw::atomic::store(&partners()[okw::slot_of(pipe)], 0);
     }
+    held_for(c, nullptr);
     okw::retire(c.h);
     CloseHandle(pipe);
 }
