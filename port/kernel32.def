@@ -15,6 +15,7 @@ CreateFileMappingW
 CreateFileW
 CreateIoCompletionPort
 CreateJobObjectW
+CreateMutexW
 CreateNamedPipeW
 CreatePipe
 CreateProcessW
@@ -41,6 +42,7 @@ GetCurrentProcessId
 GetCurrentThread
 GetCurrentThreadId
 GetCurrentThreadStackLimits
+GetDynamicTimeZoneInformation
 GetEnvironmentStringsW
 GetExitCodeProcess
 GetFileType
@@ -51,6 +53,7 @@ GetLogicalDriveStringsW
 GetLogicalDrives
 GetLogicalProcessorInformationEx
 GetModuleFileNameW
+GetNamedPipeClientProcessId
 GetNamedPipeInfo
 GetNumberOfConsoleInputEvents
 GetOverlappedResult
@@ -68,6 +71,7 @@ GetSystemTimePreciseAsFileTime
 GetTempPathW
 GetThreadContext
 GetThreadTimes
+GetUserDefaultLocaleName
 GlobalMemoryStatusEx
 HeapAlloc
 HeapFree
@@ -99,6 +103,7 @@ ReadProcessMemory
 RegisterWaitForSingleObject
 ReleaseSRWLockExclusive
 ReleaseSRWLockShared
+ReleaseMutex
 ReleaseSemaphore
 RemoveVectoredExceptionHandler
 ResumeThread

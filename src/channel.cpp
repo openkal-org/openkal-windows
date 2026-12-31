@@ -29,7 +29,13 @@
 // the count is marked with `kPlaced', and the second word names the receiver. The sender knows the receiver
 // by what it received from it, so such a program speaks before it is given a handle. Values that somebody else
 // says are the receiver's own are believed by a program below medium integrity alone, which is what whoever
-// it speaks to is above; any other is told `kal_err_io'.
+// it speaks to is above; any other is told `kal_err_io'. One in a container is given them by whoever is not in it, also after they
+// gave up their rights themselves (0.24.14, `receivers').
+//
+// WHOM A MESSAGE NAMES IS NOT BELIEVED, but held against who is at the other end (0.24.14, `other_end'). A confined
+// program names any program of the person's it likes, and one that is not confined can open them all: it took what the
+// named one held, or that program itself. What is named may be no more than who wrote: in the same container, or in
+// none as they are, and at no higher integrity. Otherwise the message is `kal_err_permission'.
 //
 // A directory's kind carries above it the rights the handle was attenuated to (openkal 0.27.4),
 // and the receiver's handle has those: an earlier receiver finds a kind it does not know.
@@ -43,6 +49,7 @@
 #include "handle.h"
 #include "rights.h"
 #include "lent.h"
+#include "confine.h"
 #include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -56,7 +63,8 @@ namespace {
 constexpr kal_uintptr kMaxBytes = 65536;
 constexpr kal_uintptr kMaxHandles = 64;
 constexpr DWORD kEntry = 4 + 8;                       // kind, value
-constexpr kal_u32 kKindMask = 0xffu, kRightsAt = 16;  // in the entry's word for the kind
+constexpr kal_u32 kKindMask = 0xffu, kRightsAt = 16, kOtherAt = 8;  // in the entry's word for the kind: a directory's rights,
+                                                      // and who is at the other end of a connection (`standing')
 constexpr DWORD kHead = 8;                            // count, sender
 constexpr kal_u32 kCountMask = 0xffffu, kPlaced = 0x10000u;   // in the first word
 constexpr DWORD kBuffer = kHead + kEntry * kMaxHandles + kMaxBytes;
@@ -144,15 +152,100 @@ kal_uintptr word_of(kal_uintptr kind, HANDLE h) {
 
 // The integrity level of a program, as its token has it; above every level where it is not told.
 constexpr kal_u32 kMediumIntegrity = 0x2000u, kNotTold = 0xffffffffu;
-kal_u32 integrity(HANDLE process) {
-    HANDLE token = nullptr;
-    if (NtOpenProcessToken(process, TOKEN_QUERY_, &token) < 0) return kNotTold;
+kal_u32 integrity_in(HANDLE token) {
     // A SID and its attributes, and behind them the SID: revision, count, six bytes of authority, and the level.
     struct { unsigned char* sid; DWORD attributes; alignas(8) unsigned char room[68]; } label{};
     ULONG written = 0;
     const long asked = NtQueryInformationToken(token, kTokenIntegrityLevel, &label, sizeof label, &written);
-    CloseHandle(token);
     return asked < 0 || label.sid == nullptr || label.sid[1] == 0 ? kNotTold : get_u32(label.sid + 8 + 4 * (label.sid[1] - 1));
+}
+kal_u32 integrity(HANDLE process) {
+    HANDLE token = nullptr;
+    if (NtOpenProcessToken(process, TOKEN_QUERY_, &token) < 0) return kNotTold;
+    const kal_u32 level = integrity_in(token);
+    CloseHandle(token);
+    return level;
+}
+
+// WHAT A PROGRAM IS TO THE OTHERS, in 24 bits: which container it is in, 0 for none, and above its integrity in steps of
+// 256. 0 is nobody that is known. The name of a container is the system's, and no program chooses its own.
+constexpr kal_u32 kLevel = 0xffu;
+kal_u32 of_container(const wchar_t* sid, okw_uptr n) {
+    kal_u32 h = 2166136261u;
+    for (okw_uptr i = 0; i < n; ++i) h = (h ^ static_cast<unsigned char>(sid[i])) * 16777619u;
+    h = (h >> 16) ^ (h & 0xffffu);
+    return (h == 0 ? 1u : h) << 8;
+}
+kal_u32 standing_in(HANDLE token) {
+    const kal_u32 level = integrity_in(token);
+    if (level == kNotTold) return 0;
+    wchar_t sid[192];
+    okw_uptr n = 0;
+    if (okw::confine::container_in(token, sid)) while (sid[n]) ++n;
+    return (n != 0 ? of_container(sid, n) : 0u) | ((level >> 8) & kLevel);
+}
+kal_u32 standing_of(HANDLE process) {
+    HANDLE token = nullptr;
+    if (NtOpenProcessToken(process, TOKEN_QUERY_, &token) < 0) return 0;
+    const kal_u32 is = standing_in(token);
+    CloseHandle(token);
+    return is;
+}
+bool no_more_than(kal_u32 one, kal_u32 other) {
+    return one != 0 && other != 0 && (one & ~kLevel) == (other & ~kLevel) && (one & kLevel) <= (other & kLevel);
+}
+bool is_confined(kal_u32 one) { return one != 0 && ((one & ~kLevel) != 0 || (one & kLevel) < (kMediumIntegrity >> 8)); }
+
+bool is_the_servers(HANDLE pipe) {
+    DWORD flags = 0;
+    return GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr) && (flags & 1u /* PIPE_SERVER_END */) != 0;
+}
+// Whoever wrote the message that was read last at the end that made the pipe: the system keeps it with each message, for
+// this implementation opens the other end so (`kAsWhoWrites'). 0 before the first one, and where they said that they are not to be known.
+kal_u32 written_by(HANDLE pipe) {
+    okw::io_status_block status{};
+    if (!okw::ok(okw::NtFsControlFile(pipe, nullptr, nullptr, nullptr, &status, 0x0011001Cu /* FSCTL_PIPE_IMPERSONATE */, nullptr, 0, nullptr, 0))) return 0;
+    const HANDLE self = reinterpret_cast<HANDLE>(-2ll);    // this thread, which is them until the end of this
+    HANDLE token = nullptr;
+    const long opened = NtOpenThreadToken(self, TOKEN_QUERY_, 1 /* as this program */, &token);
+    const HANDLE nobody = nullptr;
+    NtSetInformationThread(self, 5 /* ThreadImpersonationToken */, &nobody, sizeof nobody);
+    if (opened < 0) return 0;
+    const kal_u32 is = standing_in(token);
+    CloseHandle(token);
+    return is;
+}
+constexpr DWORD kAsWhoWrites = 0x00100000u | 0x00020000u | 0x00040000u;   // SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING
+
+// The container a pipe was made in, by its name, which nobody changes: ...\AppContainerNamedObjects\<identifier>\<name>.
+kal_u32 made_in(HANDLE pipe) {
+    struct { unsigned long bytes; wchar_t name[512]; } is{};
+    okw::io_status_block status{};
+    if (!okw::ok(okw::NtQueryInformationFile(pipe, &status, &is, sizeof is, 9 /* FileNameInformation */))) return 0;
+    static constexpr wchar_t kIn[] = L"\\AppContainerNamedObjects\\";
+    constexpr okw_uptr k = sizeof kIn / sizeof(wchar_t) - 1;
+    const okw_uptr n = is.bytes / sizeof(wchar_t) < 512 ? is.bytes / sizeof(wchar_t) : 512;
+    for (okw_uptr i = 0; i + k < n; ++i) {
+        okw_uptr same = 0;
+        while (same < k && is.name[i + same] == kIn[same]) ++same;
+        if (same != k) continue;
+        okw_uptr end = i + k;
+        while (end < n && is.name[end] != L'\\') ++end;
+        return of_container(is.name + i + k, end - i - k) | 0x10u;
+    }
+    return 0;
+}
+
+// Whether a handle that was taken is of the sort its sender, who may be anybody, says: a unit, or a file, as every other kind is to
+// this system. The object is asked of and not what it stands for, which may be busy for as long as somebody likes.
+bool is_a(kal_uintptr kind, HANDLE h) {
+    alignas(8) unsigned char room[512];
+    if (!okw::ok(okw::NtQueryObject(h, 2 /* ObjectTypeInformation */, room, sizeof room, nullptr))) return false;
+    const auto& name = *reinterpret_cast<const okw::unicode_string*>(room);
+    const wchar_t* const wanted = kind == KAL_KIND_JOB ? L"Job" : L"File";
+    const okw_uptr n = name.length / sizeof(wchar_t);
+    for (okw_uptr i = 0; i < n; ++i) if (wanted[i] == 0 || name.buffer[i] != wanted[i]) return false;
+    return n != 0 && wanted[n] == 0;
 }
 
 // WHO SPOKE LAST at the other end of a connection: a program's identifier, kept at the place of the connection's
@@ -162,19 +255,111 @@ volatile long long* speakers() {
     return at;
 }
 constexpr kal_u64 kGenerationBits = 0xffffffff00000000ull;
-void spoke(kal_conn c, kal_u32 process) {
+void kept_at(volatile long long* table, kal_conn c, kal_u32 value) {
     HANDLE pipe = okw::unpack(c.h);
-    if (okw::within_bound(pipe)) okw::atomic::store(&speakers()[okw::slot_of(pipe)], static_cast<long long>((c.h & kGenerationBits) | process));
+    if (okw::within_bound(pipe)) okw::atomic::store(&table[okw::slot_of(pipe)], static_cast<long long>((c.h & kGenerationBits) | value));
+}
+kal_u32 kept_in(volatile long long* table, kal_conn c) {
+    HANDLE pipe = okw::unpack(c.h);
+    const auto at = okw::within_bound(pipe) ? static_cast<kal_u64>(okw::atomic::load(&table[okw::slot_of(pipe)])) : 0;
+    return (at & kGenerationBits) == (c.h & kGenerationBits) ? static_cast<kal_u32>(at) : 0;
+}
+
+// THE PROGRAM ITSELF, WHERE IT IS IN A CONTAINER THIS ONE IS NOT IN (0.24.14): what is sent to it is put into it, and a program that gives
+// up its rights opens nobody after that, those in containers among them. It is held from when it is known until the connection
+// goes, or somebody else speaks.
+volatile long long* receivers() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+void held_for(kal_conn c, HANDLE program) {
+    HANDLE pipe = okw::unpack(c.h);
+    if (!okw::within_bound(pipe)) { if (program != nullptr) CloseHandle(program); return; }
+    if (const long long before = okw::atomic::exchange(&receivers()[okw::slot_of(pipe)], reinterpret_cast<long long>(program)); before != 0)
+        CloseHandle(reinterpret_cast<HANDLE>(before));
+}
+void spoke(kal_conn c, kal_u32 process) {
+    if (process != 0 && kept_in(speakers(), c) == process) return;
+    kept_at(speakers(), c, process);
+    HANDLE program = process == 0 ? nullptr : OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    if (program != nullptr) {
+        const kal_u32 its = standing_of(program) & ~kLevel;
+        if (its == 0 || its == (standing_of(GetCurrentProcess()) & ~kLevel)) { CloseHandle(program); program = nullptr; }
+    }
+    held_for(c, program);
+}
+
+// WHO HOLDS THE OTHER END, as far as whoever gave it away said (`standing'): what is at the end that made a pipe has no
+// other way to be known from the one that opened it.
+volatile long long* holders() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+
+// THE OTHER END OF A PAIR MADE HERE, so that a program given that end is known before it speaks (0.24.14). A
+// program in a container opens no program outside it, so what it is sent has to be put into it from the first
+// message: a plugin is told what to listen on by the program that started it, and has said nothing by then. The
+// word of each end is kept at the place of the other, and both have to be current for either to be believed.
+volatile long long* partners() {
+    static volatile long long at[okw::kSlots];
+    return at;
+}
+void paired(kal_conn a, kal_conn b) {
+    HANDLE x = okw::unpack(a.h), y = okw::unpack(b.h);
+    if (!okw::within_bound(x) || !okw::within_bound(y)) return;
+    okw::atomic::store(&partners()[okw::slot_of(x)], static_cast<long long>(b.h));
+    okw::atomic::store(&partners()[okw::slot_of(y)], static_cast<long long>(a.h));
+}
+// The other end of a pair, where it is still this program's; its word, or 0.
+kal_uintptr partner_of(HANDLE end) {
+    if (!okw::within_bound(end)) return 0;
+    const auto other = static_cast<kal_uintptr>(okw::atomic::load(&partners()[okw::slot_of(end)]));
+    HANDLE theirs = okw::unpack(other);
+    if (theirs == nullptr || !okw::within_bound(theirs)) return 0;
+    return okw::unpack(static_cast<kal_uintptr>(okw::atomic::load(&partners()[okw::slot_of(theirs)]))) == end ? other : 0;
+}
+
+// WHO IS AT THE OTHER END of a connection; 0 where that is not known, and nothing they name is taken. At the end that made the
+// pipe the system says who wrote. At the one that opened it: whoever has the other end was given it, and what they are is what
+// was said then, or less by now; a pipe made in a container is that container's; and any other is with somebody like this program,
+// for the end that made it is given to a confined program only where whoever holds this one is told (`may_be_given').
+kal_u32 other_end(kal_conn c) {
+    HANDLE pipe = okw::unpack(c.h);
+    if (is_the_servers(pipe)) return written_by(pipe);
+    if (const kal_u32 there = made_in(pipe); there != 0) return there;
+    const kal_u32 told = kept_in(holders(), c);
+    kal_u32 is = told != 0 ? told : standing_of(GetCurrentProcess());
+    if (const kal_u32 last = kept_in(speakers(), c); last != 0)
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, last); p != nullptr) {
+            if (const kal_u32 now = standing_of(p); no_more_than(now, is)) is = now;
+            CloseHandle(p);
+        }
+    return is;
+}
+
+// WHETHER A CONFINED PROGRAM MAY BE GIVEN THIS END. The one that opened a pipe always: the system tells the other end who writes.
+// The one that made it, where the other is still this program's alone, which keeps who has this one.
+bool may_be_given(HANDLE end) { return !is_channel(end) || !is_the_servers(end) || partner_of(end) != 0; }
+// What is said of the other end where this one goes to somebody who is not confined, and may do with it as they like: the
+// other is given to no confined program after this.
+kal_u32 said_of(HANDLE end) {
+    const kal_u32 told = kept_in(holders(), kal_conn{ okw::pack(end) });
+    if (is_confined(told)) return told;
+    if (const kal_uintptr other = partner_of(end); other != 0) {
+        okw::atomic::store(&partners()[okw::slot_of(okw::unpack(other))], 0);
+        return standing_of(GetCurrentProcess());
+    }
+    return told;
 }
 
 // The program at the other end where the handles have to be put into it, or null. The caller closes it.
 HANDLE placed_into(kal_conn c, kal_u32* id) {
-    HANDLE pipe = okw::unpack(c.h);
-    if (pipe == nullptr || !okw::within_bound(pipe)) return nullptr;
-    const auto last = static_cast<kal_u64>(okw::atomic::load(&speakers()[okw::slot_of(pipe)]));
-    *id = static_cast<kal_u32>(last);
-    if (*id == 0 || (last & kGenerationBits) != (c.h & kGenerationBits)) return nullptr;
-    HANDLE receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
+    if ((*id = kept_in(speakers(), c)) == 0) return nullptr;
+    HANDLE receiver = nullptr;
+    const auto kept = reinterpret_cast<HANDLE>(okw::atomic::load(&receivers()[okw::slot_of(okw::unpack(c.h))]));
+    if (kept != nullptr && GetProcessId(kept) == *id)
+        return DuplicateHandle(GetCurrentProcess(), kept, GetCurrentProcess(), &receiver, 0, FALSE, DUPLICATE_SAME_ACCESS) ? receiver : nullptr;
+    receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
     if (receiver == nullptr) return nullptr;
     const kal_u32 level = integrity(receiver);
     if (level < kMediumIntegrity && level < integrity(GetCurrentProcess())) return receiver;
@@ -201,11 +386,13 @@ kal_uintptr take(kal_u32 word, HANDLE h) {
     return word_of(KAL_KIND_DIR, own);
 }
 
-// "\\.\pipe\openkal-channel-<process>-<count>", unique while this program runs.
+// "\\.\pipe\openkal-channel-<process>-<count>", unique while this program runs; in a container, where a pipe has a
+// name only among its container's, "\\.\pipe\LOCAL\...".
 void pipe_name(wchar_t* out) {
     static long counter = 0;
     const unsigned long n = static_cast<unsigned long>(okw::atomic::increment(&counter));
-    const wchar_t prefix[] = L"\\\\.\\pipe\\openkal-channel-";
+    const wchar_t* const prefix = okw::confine::inside_a_container() ? L"\\\\.\\pipe\\LOCAL\\openkal-channel-"
+                                                                       : L"\\\\.\\pipe\\openkal-channel-";
     int at = 0;
     for (const wchar_t* p = prefix; *p; ++p) out[at++] = *p;
     auto put = [&](unsigned long v) {
@@ -232,7 +419,7 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
                                      PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
                                      1, kBuffer, kBuffer, 0, nullptr);
     if (server == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
-    HANDLE client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);
+    HANDLE client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_ | kAsWhoWrites, nullptr);
     if (client == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         CloseHandle(server);
@@ -247,7 +434,28 @@ int okw_channel_pair(kal_conn* a, kal_conn* b) {
     }
     *a = kal_conn{ okw::pack(server) };
     *b = kal_conn{ okw::pack(client) };
+    paired(*a, *b);
     return kal_ok;
+}
+
+// `process' now holds `end'; where that is one of a pair of this program's, it is who the other one reaches.
+void okw_channel_held_by(void* end, okw_u32 process) {
+    const kal_uintptr other = process == 0 ? 0 : partner_of(end);
+    if (other == 0) return;
+    spoke(kal_conn{ other }, process);
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process); p != nullptr) {
+        kept_at(holders(), kal_conn{ other }, standing_of(p));
+        CloseHandle(p);
+    }
+}
+
+// Whether a program that is started may have `end' as a stream; `confined', one that is held. One that is not takes it for
+// an end whose other is with somebody like itself.
+bool okw_channel_goes_with(void* end, bool confined) {
+    if (!is_channel(end) || integrity(GetCurrentProcess()) < kMediumIntegrity) return true;
+    if (confined) return may_be_given(end);
+    if (is_the_servers(end)) return true;
+    return !is_confined(said_of(end)) && made_in(end) == 0;
 }
 
 // THE MESSAGE AS THE PIPE TAKES IT, with a copy of each handle for its receiver to take. Until it is sent the
@@ -281,9 +489,31 @@ int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const ka
     out->len = head + static_cast<kal_u32>(len);
     out->bytes = static_cast<unsigned char*>(kal_alloc(out->len, 8));
     if (out->bytes == nullptr) return kal_err_no_memory;
+    put_u32(out->bytes, 0);
     kal_u32 receiver = 0;
     out->into = count > 0 ? placed_into(c, &receiver) : nullptr;
     const kal_u32 placed = out->into ? kPlaced : 0;
+    // An end whose holder has to be told of the other, as they are told, or not at all.
+    // Of what a confined program says nothing is believed, and it says nothing.
+    const bool says = count > 0 && integrity(GetCurrentProcess()) >= kMediumIntegrity;
+    for (kal_uintptr i = 0; says && i < count; ++i) {
+        const bool conn = handles[i].kind == KAL_KIND_CONN;
+        if (!is_channel(sources[i]) || (!conn && handles[i].kind != KAL_KIND_STREAM && handles[i].kind != KAL_KIND_STREAM_OWNED)) continue;
+        bool goes = out->into == nullptr || may_be_given(sources[i]);
+        if (goes && out->into == nullptr && !is_the_servers(sources[i])) {
+            const kal_u32 other = said_of(sources[i]);
+            if (conn) words[i] |= other << kOtherAt;
+            else goes = !is_confined(other);
+        }
+        if (goes) continue;
+        okw_channel_discard(out, false);
+        return kal_err_not_supported;
+    }
+    // What a confined program is sent is of use to it. Of a directory that came of another confined program nothing is said here:
+    // it is no more than that one may have (clause 7.22, a program that passes a handle on).
+    for (kal_uintptr i = 0; out->into != nullptr && i < count; ++i)
+        if (handles[i].kind == KAL_KIND_DIR && ((words[i] >> kRightsAt) & okw::rights::anothers) == 0)
+            (void)okw::confine::hand_over(out->into, sources[i], ((words[i] >> kRightsAt) & okw::rights::read_only) == 0);
     put_u32(out->bytes, placed);   // and how many copies there are
     put_u32(out->bytes + 4, out->into ? receiver : GetCurrentProcessId());
     for (kal_uintptr i = 0; i < count; ++i) {
@@ -296,6 +526,9 @@ int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const ka
         put_u32(out->bytes + kHead + i * kEntry, words[i]);
         put_u64(out->bytes + kHead + i * kEntry + 4, reinterpret_cast<kal_u64>(copy));
         put_u32(out->bytes, static_cast<kal_u32>(i + 1) | placed);
+        if (out->into && (handles[i].kind == KAL_KIND_CONN || handles[i].kind == KAL_KIND_STREAM
+                          || handles[i].kind == KAL_KIND_STREAM_OWNED))
+            okw_channel_held_by(sources[i], receiver);
     }
     const auto* from = static_cast<const unsigned char*>(bytes);
     for (kal_uintptr i = 0; i < len; ++i) out->bytes[head + i] = from[i];
@@ -359,20 +592,37 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
     const unsigned char* body = head + kHead + n * kEntry;
     for (kal_uintptr i = 0; i < *len; ++i) static_cast<unsigned char*>(bytes)[i] = body[i];
     const bool placed = (get_u32(head) & kPlaced) != 0;
-    if (!placed) spoke(c, get_u32(head + 4));
-    if (n == 0) return kal_ok;
-    if (placed && (get_u32(head + 4) != GetCurrentProcessId() || integrity(GetCurrentProcess()) >= kMediumIntegrity)) return kal_err_io;
-    HANDLE sender = placed ? GetCurrentProcess() : OpenProcess(PROCESS_DUP_HANDLE, FALSE, get_u32(head + 4));
-    if (sender == nullptr) return okw::translate_win32(GetLastError());
+    const kal_u32 from = get_u32(head + 4);
+    if (n == 0 && (placed || from == kept_in(speakers(), c))) return kal_ok;
+    const bool confined = integrity(GetCurrentProcess()) < kMediumIntegrity;
+    if (placed && (from != GetCurrentProcessId() || !confined)) return kal_err_io;
+    HANDLE sender = placed ? GetCurrentProcess() : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (n > 0 ? PROCESS_DUP_HANDLE : 0u), FALSE, from);
+    // What a confined program may open is no more than itself: the system sees to that.
+    const bool believed = placed || (sender != nullptr && (confined || no_more_than(standing_of(sender), other_end(c))));
+    if (believed && !placed) spoke(c, from);
+    if (n == 0 || !believed) {
+        const DWORD why = sender == nullptr ? GetLastError() : 0;
+        if (sender != nullptr) CloseHandle(sender);
+        return n == 0 ? kal_ok : why != 0 ? okw::translate_win32(why) : kal_err_permission;
+    }
     int rc = kal_ok;
+    const bool of_a_confined = !placed && is_confined(standing_of(sender));
     for (kal_uintptr i = 0; i < n; ++i) {
-        const kal_u32 word = get_u32(head + kHead + i * kEntry);
+        kal_u32 word = get_u32(head + kHead + i * kEntry);
+        if (of_a_confined && (word & kKindMask) == KAL_KIND_DIR) word |= okw::rights::anothers << kRightsAt;
         HANDLE theirs = reinterpret_cast<HANDLE>(get_u64(head + kHead + i * kEntry + 4));
         HANDLE mine = nullptr;
         kal_uintptr h = 0;
-        if (!DuplicateHandle(sender, theirs, GetCurrentProcess(), &mine, 0, FALSE,
-                             DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+        // A handle is a multiple of four, below what 32 bits hold: others name a program or a thread itself.
+        const auto value = reinterpret_cast<kal_u64>(theirs);
+        if (value == 0 || (value & 3u) != 0 || value > 0x7fffffffu) {
+            rc = kal_err_io;
+        } else if (!DuplicateHandle(sender, theirs, GetCurrentProcess(), &mine, 0, FALSE,
+                                    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
             rc = okw::translate_win32(GetLastError());
+        } else if (!is_a(word & kKindMask, mine)) {
+            CloseHandle(mine);
+            rc = kal_err_io;
         } else if (h = take(word, mine); h == 0) {
             CloseHandle(mine);
             rc = kal_err_no_memory;
@@ -382,6 +632,14 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
             break;
         }
         handles[i] = kal_handle{ kind_received(word & kKindMask), h };
+        // Whoever sends a connection has most often made it, and holds the other end.
+        if (!placed && (word & kKindMask) == KAL_KIND_CONN) {
+            const kal_conn its{ okw::conn_word(h) };
+            spoke(its, from);
+            // One who is confined says nothing of others that is believed; what they say is no more than themselves.
+            const kal_u32 other = word >> kOtherAt, they = standing_of(sender);
+            kept_at(holders(), its, is_confined(they) || other == 0 ? they : other);
+        }
     }
     CloseHandle(sender);
     return rc;
@@ -390,6 +648,11 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
 void okw_channel_close(kal_conn c) {
     HANDLE pipe = static_cast<HANDLE>(okw::unpack(c.h));
     if (!pipe) return;
+    if (okw::within_bound(pipe)) {
+        okw::atomic::store(&holders()[okw::slot_of(pipe)], 0);
+        okw::atomic::store(&partners()[okw::slot_of(pipe)], 0);
+    }
+    held_for(c, nullptr);
     okw::retire(c.h);
     CloseHandle(pipe);
 }
@@ -434,15 +697,16 @@ namespace {
 
 constexpr kal_uintptr kKeyLength = 32;   // the pipe's name after its prefix: 16 random bytes, in hex
 constexpr wchar_t kRendezvous[] = L"\\\\.\\pipe\\openkal-rendezvous-";
+constexpr wchar_t kContainedRendezvous[] = L"\\\\.\\pipe\\LOCAL\\openkal-rendezvous-";   // among a container's own
 
 struct listener_state {
     wchar_t name[96];
     HANDLE waiting;
 };
 
-void rendezvous_name(const char* key, wchar_t* out) {
+void rendezvous_name(const char* key, wchar_t* out, bool contained) {
     int at = 0;
-    for (const wchar_t* p = kRendezvous; *p; ++p) out[at++] = *p;
+    for (const wchar_t* p = contained ? kContainedRendezvous : kRendezvous; *p; ++p) out[at++] = *p;
     for (kal_uintptr i = 0; i < kKeyLength; ++i) out[at++] = static_cast<wchar_t>(key[i]);
     out[at] = 0;
 }
@@ -456,10 +720,12 @@ bool hex_key(const char* key, kal_uintptr n) {
     return true;
 }
 
+// A program this user holds in a container reaches it too, where it can read the name (0.24.14, confine.cpp).
 HANDLE instance(const wchar_t* name, bool first) {
+    okw::confine::rendezvous_security who;
     return CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED_ | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0u),
                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
-                            PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, nullptr);
+                            PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, who.attributes());
 }
 
 }  // namespace
@@ -479,7 +745,7 @@ int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_l
     }
     auto* l = static_cast<listener_state*>(kal_alloc(sizeof(listener_state), alignof(listener_state)));
     if (l == nullptr) return kal_err_no_memory;
-    rendezvous_name(key, l->name);
+    rendezvous_name(key, l->name, okw::confine::inside_a_container());
     l->waiting = instance(l->name, true);
     if (l->waiting == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
@@ -545,6 +811,9 @@ int okw_channel_accepted(kal_listener lh, kal_conn* out) {
         CloseHandle(accepted);
         return kal_err_no_memory;
     }
+    // Who connected, so that one in a container can be handed a handle before it has sent anything.
+    ULONG connector = 0;
+    if (GetNamedPipeClientProcessId(accepted, &connector)) spoke(*out, static_cast<kal_u32>(connector));
     return kal_ok;
 }
 
@@ -560,10 +829,16 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
     okw_fs_close_file(f);
     if (n < 0 || !hex_key(key, static_cast<kal_uintptr>(n))) return kal_err_not_found;   // not a channel's name
     wchar_t pipe[96];
-    rendezvous_name(key, pipe);
+    rendezvous_name(key, pipe, false);
+    // In a container, a listener of the same container first; where there is none, one outside.
+    if (okw::confine::inside_a_container()) {
+        wchar_t own[96];
+        rendezvous_name(key, own, true);
+        if (WaitNamedPipeW(own, 1) || GetLastError() != ERROR_FILE_NOT_FOUND) rendezvous_name(key, pipe, true);
+    }
     const kal_u64 began = ns == 0 ? 0 : kal_time_monotonic();
     for (;;) {
-        HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_, nullptr);
+        HANDLE h = CreateFileW(pipe, okw::confine::kReachesAListener, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_ | kAsWhoWrites, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD mode = PIPE_READMODE_MESSAGE;
             if (!SetNamedPipeHandleState(h, &mode, nullptr, nullptr)) {

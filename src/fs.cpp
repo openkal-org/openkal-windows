@@ -7,6 +7,7 @@
 #include "lent.h"
 #include "locks.h"
 #include "names.h"
+#include "confine.h"
 #include <openkal/env.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -721,6 +722,17 @@ void* open_named(okw_uptr w) {
     return h == INVALID_HANDLE_VALUE ? nullptr : h;
 }
 
+bool granted_to_this(kal_preopen* out, kal_uintptr cap, kal_uintptr* n) {
+    kal_uintptr used = 0, k = 0;
+    preopen* t = table(&used);
+    if (!g_granted) return false;
+    for (kal_uintptr i = 0; i < used && k < cap; ++i)
+        if (t[i].handle != 0 && unpack(t[i].handle) != nullptr)
+            out[k++] = kal_preopen{ kal_dir{ t[i].handle }, t[i].name, t[i].len };
+    *n = k;
+    return true;
+}
+
 // What an open node is, as an enquiry about it says.
 int kind_of_open_node(void* h, kal_node_info* out) { return fill(h, KAL_INFO_KIND, out); }
 
@@ -768,7 +780,10 @@ int anonymous_file(kal_uintptr len, kal_file* out) {
         path[at++] = L"0123456789abcdef"[b & 15];
     }
     path[at] = 0;
-    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+    // In a container the file is in the start's own folder, which is removed when the start is over while another
+    // program may still hold the file: removing it is left open to that, or the folder stays (measured).
+    const DWORD shared = okw::confine::inside_a_container() ? static_cast<DWORD>(FILE_SHARE_DELETE) : 0u;
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, shared, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
     out->h = okw::pack(h);
@@ -2192,7 +2207,7 @@ namespace {
 // The directory's own name, as this system resolves it, without the prefix
 // that marks a name the system must not parse (`\\?\').
 okw_uptr final_name(void* h, wchar_t* out, okw_uptr cap) {
-    const DWORD n = GetFinalPathNameByHandleW(h, out, static_cast<DWORD>(cap), 0);
+    const okw_uptr n = okw::final_dos_name(h, out, cap);
     if (n == 0 || n >= cap) return 0;
     okw_uptr skip = (n >= 4 && out[0] == L'\\' && out[1] == L'\\' && out[2] == L'?' && out[3] == L'\\') ? 4 : 0;
     if (skip && n >= 8 && out[4] == L'U' && out[5] == L'N' && out[6] == L'C' && out[7] == L'\\') {

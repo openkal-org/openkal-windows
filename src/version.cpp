@@ -1,5 +1,7 @@
 #include "win.h"
 #include "internal.h"
+#include "interface.h"
+#include "confine.h"
 
 // What this implementation says about itself before it is used. Both answers are
 // constants; openkal/version.h states why they belong to no interface.
@@ -44,7 +46,9 @@ kal_uintptr kal_props(kal_u64 iface) {
     if (iface == KAL_IFACE_EVENT)    return okw::event_props();
     // A connection reaches an address. No program of this system carries handles beside a stream's bytes,
     // so KAL_CONN_PROP_STREAM_HANDLES is withheld and that shape is refused (clause 7.22).
-    if (iface == KAL_IFACE_CONN)     return okw_net_props() | KAL_CONN_PROP_ADDRESS | KAL_CONN_PROP_JOBS;
+    // A directory for a confined program is of use to it where this one can hold a program (0.24.14, confine.h `hand_over').
+    if (iface == KAL_IFACE_CONN)     return okw_net_props() | KAL_CONN_PROP_ADDRESS | KAL_CONN_PROP_JOBS
+                                          | (okw::confine::available() ? KAL_CONN_PROP_DIRS_CONFINED : 0u);
     return 0;
 }
 

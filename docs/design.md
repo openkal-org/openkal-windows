@@ -27,6 +27,143 @@ have to resume it twice, and a program started meanwhile would be missed. A job 
 refuses to make it what it is, and is then asked for its state. A unit within a unit has a state of its own, and
 runs when neither is frozen. Whether the environment freezes a job is asked of an empty one; where it does not (wine), `KAL_PROCESS_PROP_JOB_PAUSE` is not claimed.
 
+## A program held in a container
+
+`KAL_SPAWN_CONFINE` makes the program in an AppContainer of its own (`src/confine.cpp`). This system then checks every
+object the program opens twice: for the user, and for the container, which has what an access list names for its
+identifier or for a capability it holds. Each start has an identifier nobody else has.
+
+| The program is given | how |
+|---|---|
+| each grant, with its rights | an entry for its identifier on the directory and on everything beneath it |
+| its own file, to read and execute | an entry on that file; not on the files beside it |
+| the way to them | an entry on each directory above, for its attributes and the way through it alone, where the caller may change that list |
+| a drive's top that was granted read-only | an entry on the top itself, for its own names, where the caller may change its list |
+| the null device, where no container is admitted to it | an entry on the device, where the caller may change its list (an administrator) |
+| what a program of Windows needs to start | nothing: the system admits every container to it |
+| a temporary directory and settings of its own | the profile the system registers for the start, removed with it |
+
+No entry names every container, and nothing else in any list changes. **The entries are taken back** when the start's
+unit, a job within the caller's, has no program left: at the wait for the program, at the job's report, or when the
+starter ends. A starter that was ended first leaves a record in the user's registry, which no container writes; the next
+confined start takes back what it says, once no program of its identifier runs. An entry left on a file that was moved
+out of a grant names an identifier that nothing has any more.
+
+**The profile's folder** stays where another program still holds a file in it, the memory a confined program handed out:
+Windows Server 2022 removes no file that is held (measured; Windows 11 does). The record stays with nothing given, and a
+later confined start removes the folder once nothing holds it: the next one in most runs, not in every one.
+
+**Not the system's own propagation.** An inheritable entry set on a directory is carried down by the system, which
+recomputes what each file beneath inherits from where it is now: a file moved in from a private directory would take
+the grant's list, lose its own, and keep the grant's after the entry is gone. So each file is given the entry by name,
+one level at a time and through no link. A new file inherits it from its directory. A file moved in before the start is
+walked like any other; one moved in while the program runs keeps the list it had and is not reached.
+
+**Grants within grants** (clause 7.27, rule 1). The outer grants are walked first, so what an inner one says of its own
+files is what holds there. A directory at the place a later grant's name covers is left out of the earlier one's walk,
+where it is not the later grant's own; where every container reaches it anyway, the start is refused. A read-only grant
+within a writable one is also held in place: a directory is renamed by whoever may delete it or may delete what its
+directory holds, so the directories on the way to it can be neither deleted nor renamed, and what they hold can.
+
+**A drive's top is not given whole.** It would be every file of a disk. Read-only, the program has the handle and, where
+the caller may change the top's list, the top's own names; beneath it, what every container has and what other grants
+give. Writable, the start is refused. The specification's suite grants every preopen read-only and starts its copy at a
+drive's top, which this answers.
+
+**The network**, with `KAL_SPAWN_CONFINE` alone (clause 7.28): a start without it that asks for either flag is refused.
+
+| the start asks | the container | the program reaches |
+|---|---|---|
+| nothing | holds the capabilities for the internet and for private networks | the caller's network, but for the caller's loopback, which this system gives to no container |
+| `KAL_SPAWN_OWN_NETWORK` | holds neither | itself by the loopback; a host neither by name nor by number |
+| `KAL_SPAWN_NO_NETWORK` | holds neither, and does not have what every container has (a less privileged container) | no IPv4 or IPv6 socket of any kind: the system's socket device refuses to make one (`STATUS_ACCESS_DENIED`, asked past Winsock); a local socket, a pipe and a name in a directory stay |
+
+A less privileged container holds `registryRead`: without it no socket of any family was made and `cmd.exe` did not
+start. It is not given the files and keys whose lists name ordinary containers alone, so fewer programs run in it;
+`powershell.exe` does not. That the program was made so is read from its token before it runs, and the start is refused
+where it was not. A share of this machine's own was refused to a confined program by a drive's letter and by its name
+(error 65).
+
+**What is handed across.** A receiver takes a handle out of its sender (`src/channel.cpp`), which a program in a
+container cannot do to a program outside, so the sender puts it in. It has to know the receiver, and knows it from the
+pair it made and gave an end of (at the start, or in a message), from the connector a listener accepted, from whoever
+sent the connection, and otherwise from what was last received on it. A program that was given an end by another than
+its maker, and has sent nothing on it, is not known, and the handle does not arrive. Who wrote a message is not taken
+from the message: the system says it at the end that made the pipe, and at the other end whoever gave that away told it
+(`other_end`), so that a program in a container has nothing taken out of a program it only names. Of a pair whose ends go
+to two programs, the second is therefore the confined one's: the first, which made the pipe, is refused to it once the
+other has gone. Memory without a name (clause
+7.23) is a file in the maker's temporary directory, which in a container is the start's own.
+
+A handle of a directory is not enough in a container: the system asks at each name beneath it whether the container may
+reach that. A directory put into a confined program is therefore given to its container as at a start (`hand_over` in
+`src/confine.cpp`), by the rights the handle has. It is taken back with what the start gave; where the sender did not start
+the program, by a wait for that program's end, or by the next confined start. The top of a drive is given to nobody, and of
+a directory that a confined program sent on nothing more is said than that program had.
+
+**What a confined program starts** is in the same container. Started with no grants of its own, it is given its
+starter's, at the same names and with the same rights: the volumes it would otherwise be given are ones it cannot open.
+
+**The program's named values.** A start in a container is refused where they lack `LOCALAPPDATA`, so where the caller
+states the values, `LOCALAPPDATA`, `TEMP` and `TMP` it leaves out are the starter's, which this system rewrites to the
+start's own folder. Without `SystemRoot` a program has no socket, confined or not, and no name to listen or connect at:
+where the values leave it out, every start has the starter's.
+
+**Programs outside.** A confined program listed two programs, itself and the system's idle one, opened none outside,
+and was refused by every service tried that starts a program for whoever asks: the task scheduler, WMI from `wmic`,
+PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop:
+it reads nothing from the clipboard and puts nothing there, a message to a window outside is refused, a window outside yields neither its title nor
+its program, and an enumeration of windows gives none of another's. **A window is still found by its class or title**
+when both are known or guessed, **and Windows 11 lets it empty the clipboard**: what was there is gone, and it does not
+learn what that was. A window station of its own would hold that, and no window of a confined program would be seen. It puts no box on the person's desktop for a program that fails to start in it: the
+mode that fails such errors is set upon it before it runs.
+
+**Names.** In a container a pipe has a name only among its container's (`\\.\pipe\LOCAL\`), which is where the
+implementation makes its own. A listener of messages at a name in a directory admits the containers this
+implementation makes, by a capability of its own and the lowest integrity label. On Windows Server the drive letter of
+a path is not told in a container, so this implementation finds it by trying the letters; a program that asks the
+system for it (`git`) is refused.
+
+**Volumes without access lists.** A FAT32 volume was read and written by a confined program that was given nothing of
+it. While any volume with a letter or a directory records no lists, a confined start is refused. A volume without a
+name, a system's boot partition among them, is not looked at; no volume was opened by its device's name.
+
+### What a confined program cannot do here
+
+The layer above tells a person these.
+
+| | when |
+|---|---|
+| nothing is started confined | while a FAT or exFAT volume, a disc or another volume without access lists has a letter or a directory |
+| nothing is started confined | a grant, or the program's file, lies where the caller may not change the list and containers are not admitted (a tool installed for all users in such a directory) |
+| a directory is not given to be written | it is a drive's top; read-only it gives its own names at most |
+| the caller's loopback is not reached | always: a proxy or a server at 127.0.0.1 is not there for it |
+| `git` fails | except where the starter is an administrator on Windows 11: on Windows Server it does not tell its working directory (`unable to get current working directory`), or cannot open `nul`; for an ordinary user on Windows 11 it cannot walk the path to it |
+| `node` fails (`EPERM: lstat 'C:\'`) | where the starter is no administrator: the drive's top and the directory of the profiles cannot be opened to the way through |
+| `nul` cannot be opened by name (`>nul`) | on Windows Server, where the starter is no administrator |
+| a file is not read | it was moved into a grant while the program ran |
+| settings and caches are the program's own, and go with it | `%TEMP%` and `%LOCALAPPDATA%` are the profile's; `HKEY_CURRENT_USER` is not written |
+
+A junction or a symbolic link within what a program is given is followed where it leads to something else it is given,
+and refused where it leads out.
+
+The names of the system's pipes are listed; a pipe is opened only where its list admits containers. What installed
+programs have opened to all containers, `C:\Windows` and `C:\Program Files` among them, is read.
+
+### What it costs
+
+Measured by the case `what_a_confined_start_costs` on GitHub's runners, shared machines, each row over several runs;
+the first figure is until the start returned, the one in brackets until the program, which only returns, had ended.
+
+| | a plain start | confined, one file granted | confined, 10,000 files in 100 directories granted |
+|---|---|---|---|
+| x86_64, Windows Server 2022 and 2025 | 0.8–1.8 ms (5–12) | 6–40 ms (12–55) | 0.6–1.8 s (1.4–3.3) |
+| aarch64, Windows 11 | 2–3.6 ms (10–22) | 14–87 ms (26–108) | 0.7–2.5 s (1.6–2.9) |
+
+Each file of a grant is given an entry and has it taken back, so the cost is in the number of files. Granting the
+directories of two installed tools, node and python, took 5 to 14 seconds the first time on a machine and about one
+second after.
+
 ## What this environment settles
 
 **The file interface is not a Unix shape.** openkal has no global namespace of

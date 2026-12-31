@@ -2,6 +2,49 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.14 adds (openkal 0.27.8)
+
+- **A confined program** (`KAL_SPAWN_CONFINE`, `src/confine.cpp`): made in an AppContainer of its own, with its grants and their
+  rights, its own file, and what this system starts a program with. It reaches no program outside its start and has none of the
+  system's services start one. Claimed: `KAL_PROCESS_PROP_CONFINE`, `KAL_PROCESS_PROP_CONFINE_PROGRAMS`.
+- **A network of its own** (`KAL_SPAWN_OWN_NETWORK`), with confinement: the container without capabilities.
+  `KAL_PROCESS_PROP_OWN_NETWORK`.
+- **No network at all** (`KAL_SPAWN_NO_NETWORK`), with confinement: a less privileged container, which the system refuses every
+  IPv4 and IPv6 socket, the loopback's included. `KAL_PROCESS_PROP_NO_NETWORK`. Without either flag a confined program has the
+  caller's network but for the caller's loopback.
+- A confined start is refused while a volume that records no access lists has a letter or a directory, of a writable drive's top,
+  and of a directory whose list this user may not change and that containers do not have. Grants at names stay refused.
+- A later grant covers its name in an earlier one (clause 7.27, rule 1): that part is not walked for the earlier grant, a read-only
+  grant within a writable one is held in place, and a start where the part admits every container is refused.
+- What is sent to a program in a container is put into it, from the first message: a sender knows such a receiver from the pair it
+  made, the end it gave at a start or in a message, and the connector it accepted. It holds the
+  receiver from then on, and so has it also after it gave up its own rights, as a machine's processors do.
+- **A directory a confined program is sent while it runs is of use to it** (`KAL_CONN_PROP_DIRS_CONFINED`, `src/confine.cpp`, `hand_over`): its
+  container is given the directory as at a start, by the rights of the handle, and that is recorded and taken back with the rest; where
+  whoever sends it did not start the program, when that has ended. A directory that came of a confined program is vouched for by nobody.
+- **What a message names is held against who wrote it** (`src/channel.cpp`, `other_end`). A handle is taken out of the program its message
+  names, and a program that is not confined can open every program of the person's: a confined one named another, and had its handles
+  or the program itself from whoever passed the message on. The system says who wrote at the end that made a pipe; of the other end
+  whoever gives it away tells. The end that made a pipe is given to a confined program while the other one is still this program's,
+  and is `kal_err_not_supported` after that.
+- A program started from within a container with no grants of its own is given its starter's, at the same names.
+- `kal_env_image` answers with a directory's own name where the program was started by a short one (`C:\Users\RUNNER~1`).
+- A start whose caller states the program's named values has `SystemRoot` supplied, without which a program has no socket and no name to
+  listen or connect at; a confined one `LOCALAPPDATA`, `TEMP` and `TMP` as well.
+- **A program in a container is no second listener** at a pipe it may connect to: the right to append is that right there, and
+  it is not given (`kReachesAListener`).
+- A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
+  among the container's own names. A path is named there also where the system does not tell its drive's letter.
+
+**A directory that may only be read takes no place in the table of what is kept of a tree** (`src/rights.cpp`). The table has 64, for
+a record and for a tree that does not change; the 65th directory of a start that is only read was refused, or came without its rights.
+
+**`/etc` says the person's zone and language** (`src/etc.cpp`): `localtime`, a file of a zone (RFC 9636) that states no change and ends
+with the rule, and `locale.conf` with `LANG=`. A C library above openkal had no zone here and showed universal time.
+
+**A start gives 128 directories at most** (`kal_process_limits`), where it was 64: this system shows a directory at no other name than its
+own, so whoever makes an environment gives one that lies elsewhere at both of its names.
+
 ## What 0.24.13 mends
 
 **A connection that was just accepted is received from while another context sends upon it** (`src/event.cpp`). The receive was

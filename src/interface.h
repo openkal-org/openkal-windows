@@ -46,6 +46,10 @@ int kal_timeout_conn_open(kal_uintptr shape, const struct kal_place* at, kal_u64
 }
 #endif
 
+#if !defined(KAL_CONN_PROP_DIRS_CONFINED)   // 0.27.8
+#define KAL_CONN_PROP_DIRS_CONFINED ((kal_uintptr)1u << 5)
+#endif
+
 #if !defined(KAL_FS_PROP_DURABLE_NAMES)   // 0.27.6, and later in it than what is above
 #define KAL_FS_PROP_DURABLE_NAMES ((kal_uintptr)1u << 24)
 extern "C" int kal_fs_flush_dir(struct kal_dir);

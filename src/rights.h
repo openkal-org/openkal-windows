@@ -15,6 +15,7 @@ inline constexpr okw_u32 read_only  = 1u;   // KAL_DIR_READ_ONLY
 inline constexpr okw_u32 unchanging = 2u;   // KAL_DIR_UNCHANGING
 inline constexpr okw_u32 recorded   = 4u;   // KAL_DIR_RECORDED
 inline constexpr okw_u32 unled      = 8u;   // KAL_DIR_NO_RESOLVE (0.24.12, names.h)
+inline constexpr okw_u32 anothers   = 16u;  // it came of a confined program: this one vouches for it to nobody (0.24.14, confine.h `hand_over')
 
 extern volatile bool g_any;
 

@@ -20,4 +20,7 @@ void bring_up_to_date(void* dir);
 // is opened for an operation (fs.cpp, `open_named').
 void before(void* root);
 
+// The file `localtime' of a zone, and its length; zero where there is none for it or it does not fit.
+okw_uptr zone_file(const DYNAMIC_TIME_ZONE_INFORMATION_& of, char* out, okw_uptr cap);
+
 }  // namespace okw::etc

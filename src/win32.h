@@ -225,6 +225,8 @@ enum : DWORD {
     // one this system documents for `PROC_THREAD_ATTRIBUTE_HANDLE_LIST'.
     EXTENDED_STARTUPINFO_PRESENT     = 0x00080000u,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002u,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009u,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY = 0x0002000Fu,
 
     INFINITE       = 0xFFFFFFFFu,
     WAIT_OBJECT_0  = 0x00000000u,
@@ -329,6 +331,7 @@ OKW_IMPORT HANDLE OKW_API CreateNamedPipeW(LPCWSTR, DWORD, DWORD, DWORD, DWORD, 
                                            SECURITY_ATTRIBUTES*);
 OKW_IMPORT BOOL   OKW_API SetNamedPipeHandleState(HANDLE, DWORD*, DWORD*, DWORD*);
 OKW_IMPORT BOOL   OKW_API GetNamedPipeInfo(HANDLE, DWORD*, DWORD*, DWORD*, DWORD*);
+OKW_IMPORT BOOL   OKW_API GetNamedPipeClientProcessId(HANDLE, ULONG*);
 // A channel reached by a name (0.23.5, openkal 0.26.3): the instance a listener
 // waits on, and a connector that waits for one.
 OKW_IMPORT BOOL   OKW_API ConnectNamedPipe(HANDLE, OVERLAPPED*);
@@ -372,6 +375,9 @@ OKW_IMPORT BOOL   OKW_API FlushFileBuffers(HANDLE);
 // signal. src/net.cpp and src/datagram.cpp say why the socket is overlapped at
 // all.
 OKW_IMPORT HANDLE OKW_API CreateEventW(SECURITY_ATTRIBUTES*, BOOL, BOOL, LPCWSTR);
+// One program at a time writes access lists for the starts it holds in containers (confine.cpp).
+OKW_IMPORT HANDLE OKW_API CreateMutexW(SECURITY_ATTRIBUTES*, BOOL, LPCWSTR);
+OKW_IMPORT BOOL   OKW_API ReleaseMutex(HANDLE);
 // The requests to end that other programs make of this one, counted: src/process.cpp.
 constexpr DWORD SEMAPHORE_MODIFY_STATE_ = 0x0002;
 constexpr ULONG WT_EXECUTEINWAITTHREAD_ = 0x00000004;
@@ -482,6 +488,25 @@ OKW_IMPORT void   OKW_API WakeByAddressAll(void*);
 OKW_IMPORT void   OKW_API GetSystemTimePreciseAsFileTime(FILETIME*);
 OKW_IMPORT BOOL   OKW_API QueryPerformanceCounter(LARGE_INTEGER*);
 OKW_IMPORT BOOL   OKW_API QueryPerformanceFrequency(LARGE_INTEGER*);
+
+// The zone this system shows its time in, and the language and region the user chose (etc.cpp).
+struct SYSTEMTIME_ {
+    unsigned short wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+};
+struct DYNAMIC_TIME_ZONE_INFORMATION_ {
+    int            Bias;
+    wchar_t        StandardName[32];
+    SYSTEMTIME_    StandardDate;
+    int            StandardBias;
+    wchar_t        DaylightName[32];
+    SYSTEMTIME_    DaylightDate;
+    int            DaylightBias;
+    wchar_t        TimeZoneKeyName[128];
+    unsigned char  DynamicDaylightTimeDisabled;
+};
+static_assert(sizeof(DYNAMIC_TIME_ZONE_INFORMATION_) == 432);
+OKW_IMPORT DWORD  OKW_API GetDynamicTimeZoneInformation(DYNAMIC_TIME_ZONE_INFORMATION_*);
+OKW_IMPORT int    OKW_API GetUserDefaultLocaleName(LPWSTR, int);
 
 OKW_IMPORT int    OKW_API MultiByteToWideChar(UINT, DWORD, LPCSTR, int, LPWSTR, int);
 OKW_IMPORT int    OKW_API WideCharToMultiByte(UINT, DWORD, LPCWSTR, int, LPSTR, int,
@@ -769,6 +794,8 @@ OKW_IMPORT long  OKW_API NtQueryInformationProcess(HANDLE, int, LPVOID, ULONG, U
 // What a program's token says, for the level it runs at (src/channel.cpp).
 OKW_IMPORT long  OKW_API NtOpenProcessToken(HANDLE, DWORD, HANDLE*);
 OKW_IMPORT long  OKW_API NtQueryInformationToken(HANDLE, int, LPVOID, ULONG, ULONG*);
+OKW_IMPORT long  OKW_API NtOpenThreadToken(HANDLE, DWORD, unsigned char, HANDLE*);
+OKW_IMPORT long  OKW_API NtSetInformationThread(HANDLE, int, const void*, ULONG);
 inline constexpr DWORD TOKEN_QUERY_ = 0x0008u;
 inline constexpr int   kTokenIntegrityLevel = 25;
 

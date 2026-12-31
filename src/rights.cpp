@@ -331,9 +331,9 @@ int attenuate(void* h, okw_u32 add, void* record, void** out) {
     entry* e = new_entry(nh);
     if (!e) { okw::NtClose(nh); if (rec) okw::NtClose(rec); return kal_err_no_memory; }
     const okw_u32 inherited = from ? from->flags : 0;
-    // A NEW ROOT WHERE THERE IS SOMETHING NEW TO RECORD OR TO STATE; otherwise
-    // the handle is the same tree with fewer rights.
-    const bool new_tree = from == nullptr || (add & (recorded | unchanging)) != 0;
+    // A ROOT WHERE THERE IS SOMETHING TO RECORD OR TO STATE; otherwise the handle has fewer rights and no root, or its
+    // holder's: those that may only be read are as many as a program has handles.
+    const bool new_tree = (add & (recorded | unchanging)) != 0;
     if (new_tree) {
         const int ri = new_root();
         if (ri < 0) { drop_entry(e); okw::NtClose(nh); if (rec) okw::NtClose(rec); return kal_err_no_memory; }
@@ -358,7 +358,7 @@ int attenuate(void* h, okw_u32 add, void* record, void** out) {
         e->root = ri;
         e->prefix = static_cast<char*>(grab(1)); if (e->prefix) e->prefix[0] = '\0';
         e->plen = 0;
-    } else {
+    } else if (from != nullptr) {
         e->root = from->root;
         if (e->root >= 0) g_roots[e->root].refs++;
         e->prefix = static_cast<char*>(grab(from->plen + 1));
@@ -499,6 +499,11 @@ void adopt(void* h, okw_u32 flags, void* record, const char* prefix, okw_uptr pr
     held l;
     entry* e = new_entry(h);
     if (!e) return;
+    if (!(flags & (recorded | unchanging)) && record == nullptr) {    // it may only be read, and has nothing to keep
+        e->flags = flags;
+        g_any = true;
+        return;
+    }
     const int ri = new_root();
     if (ri < 0) { drop_entry(e); return; }
     root& r = g_roots[ri];

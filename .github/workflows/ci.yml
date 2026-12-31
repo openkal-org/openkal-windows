@@ -321,6 +321,19 @@ jobs:
           }
           subst mcpp.toml .spec
 
+      # A share of this machine's own, by a drive's letter and by its name: a confined program reaches it by neither
+      # (tests/a_confined_program_has_what_it_is_given.cpp, which reads these variables).
+      - name: A share, which a confined program does not reach
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\okw-share | Out-Null
+          Set-Content C:\okw-share\file 'on a share'
+          New-SmbShare -Name okwshare -Path C:\okw-share -FullAccess Everyone | Out-Null
+          net use R: \\$env:COMPUTERNAME\okwshare
+          "OKW_SHARE=R:\file" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "OKW_SHARE_UNC=\\$env:COMPUTERNAME\okwshare\file" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       # This package's own tests: today, the observation that a spawn does not
       # leak a handle it did not place. A caller-made-inheritable handle never
       # named in a spawn's streams must not reach the started program, and the
@@ -364,6 +377,52 @@ jobs:
           Get-Content "$at\out.txt", "$at\err.txt"
           if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
           if (-not (Select-String -Quiet 'ok +a_unit_of_busy_programs' "$at\out.txt")) { throw 'the unit was not examined' }
+
+      # A user who is no administrator holds a program too (openkal 0.27.8): it may change neither the lists above
+      # its profile nor the null device's, which the runner's administrator may, and what it is left without is said.
+      - name: An ordinary user's program is confined
+        if: ${{ !cancelled() && matrix.target == '' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem target -Recurse -Filter a_confined_program_has_what_it_is_given.exe | Select-Object -First 1
+          $at = 'C:\Users\Public\openkal-confined'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item $exe.FullName "$at\case.exe"
+          # A tool in a directory this user may change the list of, beside the program that looks for it.
+          Copy-Item (Get-Command node.exe).Source "$at\node.exe"
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser held -Password $password | Out-Null
+          Add-LocalGroupMember Users held
+          icacls $at /grant 'held:(OI)(CI)F' | Out-Null
+          $as = [pscredential]::new("$env:COMPUTERNAME\held", $password)
+          # That user's own variables, not this one's: where its temporary directory is, and its profile.
+          $run = Start-Process "$at\case.exe" -Credential $as -LoadUserProfile -UseNewEnvironment -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\out.txt" -RedirectStandardError "$at\err.txt"
+          Get-Content "$at\out.txt", "$at\err.txt"
+          if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +a_confined_program_has_what_it_is_given' "$at\out.txt")) { throw 'nothing was confined' }
+
+      # A volume that records no access lists is open to every container, so nothing is confined beside one.
+      - name: Nothing is confined beside a FAT32 volume
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "create vdisk file=$env:RUNNER_TEMP\fat.vhd maximum=64 type=expandable`nattach vdisk`ncreate partition primary`nformat fs=fat32 quick`nassign letter=Q" |
+            Set-Content "$env:RUNNER_TEMP\fat.txt"
+          diskpart /s "$env:RUNNER_TEMP\fat.txt"
+          Set-Content Q:\file 'on a volume without lists'
+          $env:OKW_VOLUME = 'Q:\file'
+          $exe = Get-ChildItem target -Recurse -Filter a_confined_program_has_what_it_is_given.exe | Select-Object -First 1
+          & $exe.FullName | Tee-Object "$env:RUNNER_TEMP\fat.log"
+          $code = $LASTEXITCODE
+          "select vdisk file=$env:RUNNER_TEMP\fat.vhd`ndetach vdisk" | Set-Content "$env:RUNNER_TEMP\fat.txt"
+          diskpart /s "$env:RUNNER_TEMP\fat.txt"
+          if ($code -ne 0) { throw "the cases ended with $code" }
+          if (-not (Select-String -Quiet 'ok +nothing_is_confined_beside' "$env:RUNNER_TEMP\fat.log")) { throw 'the volume was not examined' }
 
       - name: This package's test runs, kept for the report
         if: always()
@@ -740,6 +799,28 @@ jobs:
         with:
           name: aarch64-windows-gnu
           path: out
+      # A client's Windows and a user who is no administrator: what a person's own machine is, mostly. That user may
+      # change neither the list of the drive's top nor of the directory of the profiles.
+      - name: An ordinary user's program is confined
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $at = 'C:\Users\Public\openkal-confined'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item out\tests\a_confined_program_has_what_it_is_given.exe "$at\case.exe"
+          Copy-Item (Get-Command node.exe).Source "$at\node.exe"
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser held -Password $password | Out-Null
+          Add-LocalGroupMember Users held
+          icacls $at /grant 'held:(OI)(CI)F' | Out-Null
+          $as = [pscredential]::new("$env:COMPUTERNAME\held", $password)
+          $run = Start-Process "$at\case.exe" -Credential $as -LoadUserProfile -UseNewEnvironment -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\out.txt" -RedirectStandardError "$at\err.txt"
+          Get-Content "$at\out.txt", "$at\err.txt"
+          if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +a_confined_program_has_what_it_is_given' "$at\out.txt")) { throw 'nothing was confined' }
+
       - name: Every program, on the machine it was built for
         env:
           OPENKAL_CONFORMANCE_SECRET: '1'
@@ -752,8 +833,11 @@ jobs:
           failed=0; ran=0
           for f in out/cts/*.exe out/tests/*.exe; do
             ran=$((ran + 1))
-            if "$f" > "$f.log" 2>&1; then echo "ok    $f"; else echo "FAIL  $f (exit $?)"; tail -n 40 "$f.log"; failed=1; fi
+            if "$f" > "$f.log" 2>&1; then echo "ok    $f"; else echo "FAIL  $f (exit $?)"; tail -n 300 "$f.log"; failed=1; fi
           done
+          # What the confinement case found on this system, which is a client's and not a server's: what a container
+          # is admitted to differs between them (docs/design.md).
+          grep -E '^(\?|---|cost:|services|shows nothing)' out/tests/a_confined_program_has_what_it_is_given.exe.log || true
           [ "$ran" -gt 0 ] || { echo "::error::no program was built"; exit 1; }
           exit "$failed"
 

@@ -1,5 +1,6 @@
 #include "win.h"
 #include "lent.h"
+#include "confine.h"
 #include <openkal/env.h>
 #include <openkal/abort.h>
 #include <openkal/memory.h>   // the tables are sized by what the environment holds
@@ -304,10 +305,35 @@ kal_intptr kal_env_loader(char* out, kal_uintptr cap) {
     return -kal_err_not_found;
 }
 
+// A DIRECTORY'S SHORT NAME IS MADE WHOLE (0.24.14): `C:\Users\RUNNER~1' is what this system has in TEMP for a long name, and a program
+// that is started by it finds nothing beside itself where its directories are given by their names.
 kal_intptr kal_env_image(char* out, kal_uintptr cap) {
     wchar_t wide[okw::kMaxName];
-    const DWORD n = GetModuleFileNameW(nullptr, wide, okw::kMaxName);
+    DWORD n = GetModuleFileNameW(nullptr, wide, okw::kMaxName);
     if (n == 0 || n >= okw::kMaxName) return -kal_err_not_found;
+    DWORD base = n;
+    while (base > 0 && wide[base - 1] != L'\\') --base;
+    bool is_short = false;
+    for (DWORD i = 0; i < base; ++i) is_short = is_short || wide[i] == L'~';
+    if (is_short) {
+        wchar_t whole[okw::kMaxName];
+        const wchar_t first = wide[base];
+        wide[base] = 0;
+        HANDLE d = CreateFileW(wide, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        wide[base] = first;
+        const okw_uptr is = d == INVALID_HANDLE_VALUE ? 0 : okw::final_dos_name(d, whole, okw::kMaxName - 1);
+        if (d != INVALID_HANDLE_VALUE) CloseHandle(d);
+        const DWORD leaf = n - base;
+        // `\\?\C:\...', without its prefix; a name of another kind is left as it was.
+        if (is > 6 && is < okw::kMaxName && whole[5] == L':' && is - 4 + 1 + leaf < okw::kMaxName) {
+            okw_uptr at = 0;
+            for (okw_uptr i = 4; i < is; ++i) whole[at++] = whole[i];
+            if (whole[at - 1] != L'\\') whole[at++] = L'\\';
+            for (DWORD i = 0; i < leaf; ++i) whole[at++] = wide[base + i];
+            for (okw_uptr i = 0; i < at; ++i) wide[i] = whole[i];
+            n = static_cast<DWORD>(at);
+        }
+    }
     char narrow[3 * okw::kMaxName];
     const okw_uptr len = okw::narrow(wide, n, narrow, sizeof narrow, false);
     return give(narrow, len, out, cap);

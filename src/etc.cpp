@@ -22,11 +22,14 @@
 //     services       this system's table
 //     ssl/cert.pem   the roots this system trusts for a server's
 //                    authentication, in PEM
+//     localtime      the zone this system shows its time in, as a file of a
+//                    zone (RFC 9636) with no times and the zone's rule
+//     locale.conf    the language and region the user chose, as `LANG='
 //
 // WHEN. The first operation of a program that names something beneath the
 // directory brings it up to date, and so does one five seconds after the last:
-// the names are read from the system each time, the roots when the copy is a
-// day old. A program that never reads the directory pays one opening at
+// all but the roots are read from the system each time, the roots when the copy
+// is a day old. A program that never reads the directory pays one opening at
 // inception. A file is replaced whole --- written beside itself, then renamed
 // over --- and only when what it would hold differs, so a reader sees the old
 // contents or the new, and a copy this system could not read is left as it was
@@ -677,6 +680,102 @@ bool roots(text& out) {
     return count > 0 && !out.failed;
 }
 
+// --- localtime --------------------------------------------------------------------
+
+// `<-05>5': a name made of the hours it is from universal time, and the offset as a rule has it, west of it.
+void zone_name(text& out, long west) {
+    const unsigned far = static_cast<unsigned>(west < 0 ? -west : west), h = far / 60, m = far % 60;
+    const auto two = [&](unsigned v) { out.put(static_cast<char>('0' + v / 10)); out.put(static_cast<char>('0' + v % 10)); };
+    out.put(west > 0 ? '-' : '+');
+    two(h);
+    if (m) two(m);
+}
+
+void zone_offset(text& out, long west) {
+    const unsigned far = static_cast<unsigned>(west < 0 ? -west : west), h = far / 60, m = far % 60;
+    out.put('<');
+    zone_name(out, west);
+    out.put('>');
+    if (west < 0) out.put('-');
+    out.decimal(h);
+    if (m) { out.put(':'); out.decimal(m / 10); out.decimal(m % 10); }
+}
+
+// When a zone changes, of any year: the month, which of its weeks (5: the last), the day of the week and the time. False for a date
+// of one year alone, which no rule expresses, and where there is none.
+bool zone_change(text& out, const SYSTEMTIME_& at) {
+    if (at.wYear != 0 || at.wMonth < 1 || at.wMonth > 12 || at.wDay < 1 || at.wDay > 5 || at.wDayOfWeek > 6) return false;
+    out.put(",M");
+    out.decimal(at.wMonth);
+    out.put('.');
+    out.decimal(at.wDay);
+    out.put('.');
+    out.decimal(at.wDayOfWeek);
+    out.put('/');
+    out.decimal(at.wHour);
+    if (at.wMinute) { out.put(':'); out.decimal(at.wMinute / 10); out.decimal(at.wMinute % 10); }
+    return true;
+}
+
+// The zone this system shows its time in. The file states no time of a change: its one type is the zone's standard time, and
+// the rule it ends with says the rest. The first part is what a reader of the first version of the format is given, and is empty
+// but for the one type the format asks for.
+bool zone(text& out, const DYNAMIC_TIME_ZONE_INFORMATION_& z) {
+    const long standard = z.Bias + z.StandardBias, daylight = z.Bias + z.DaylightBias;
+    if (standard < -24 * 60 || standard > 24 * 60) return false;
+    text name, changes;
+    zone_name(name, standard);
+    const bool changing = !z.DynamicDaylightTimeDisabled && zone_change(changes, z.DaylightDate) && zone_change(changes, z.StandardDate);
+    const auto word = [&](unsigned long v) { for (int k = 24; k >= 0; k -= 8) out.put(static_cast<char>((v >> k) & 0xff)); };
+    // The counts: of marks of universal and of standard time, of leap seconds, of changes, of types, and of the names' bytes.
+    const auto header = [&](unsigned long names) {
+        out.put("TZif2");
+        for (int k = 0; k < 15; ++k) out.put('\0');
+        for (int k = 0; k < 4; ++k) word(0);
+        word(1);
+        word(names);
+    };
+    header(1);
+    for (int k = 0; k < 7; ++k) out.put('\0');
+    header(static_cast<unsigned long>(name.n) + 1);
+    word(static_cast<unsigned long>(-standard * 60));
+    out.put('\0');
+    out.put('\0');
+    out.put(name.p, name.n);
+    out.put('\0');
+    out.put('\n');
+    zone_offset(out, standard);
+    if (changing) {
+        zone_offset(out, daylight);
+        out.put(changes.p, changes.n);
+    }
+    out.put('\n');
+    return !out.failed && !name.failed && !changes.failed;
+}
+
+// --- locale.conf --------------------------------------------------------------------
+
+// `zh-CN' and `zh-Hans-CN' as `LANG=zh_CN.UTF-8': the language, and the region where one is named.
+bool locale(text& out) {
+    wchar_t name[85];   // LOCALE_NAME_MAX_LENGTH
+    const int n = GetUserDefaultLocaleName(name, 85);
+    if (n < 3) return false;
+    const auto letter = [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'); };
+    out.put("LANG=");
+    int at = 0, last = 0;
+    for (; at < n - 1 && letter(name[at]); ++at) out.put(static_cast<char>(name[at]));
+    if (at == 0) return false;
+    for (int k = at; k < n - 1; ++k) if (name[k] == L'-') last = k + 1;
+    int region = 0;
+    while (last > 0 && last + region < n - 1 && letter(name[last + region])) ++region;
+    if (region == 2 || region == 3) {
+        out.put('_');
+        for (int k = 0; k < region; ++k) out.put(static_cast<char>(name[last + k]));
+    }
+    out.put(".UTF-8\n");
+    return !out.failed;
+}
+
 // --- bringing the directory up to date ------------------------------------------
 
 void refresh(void* dir) {
@@ -691,6 +790,15 @@ void refresh(void* dir) {
     {
         text t;
         if (system_table(L"services", t) > 0 && !holds(dir, L"services", t)) replace(dir, L"services", t);
+    }
+    {
+        text t;
+        DYNAMIC_TIME_ZONE_INFORMATION_ z{};
+        if (GetDynamicTimeZoneInformation(&z) != 0xffffffffu && zone(t, z) && !holds(dir, L"localtime", t)) replace(dir, L"localtime", t);
+    }
+    {
+        text t;
+        if (locale(t) && !holds(dir, L"locale.conf", t)) replace(dir, L"locale.conf", t);
     }
     if (void* ssl = subdirectory(dir, L"ssl")) {
         const okw_i64 a = age(ssl, L"cert.pem");
@@ -725,6 +833,13 @@ void* open() {
     okw::NtClose(ours);
     if (etc && !lent()) g_dir = etc;
     return etc;
+}
+
+okw_uptr zone_file(const DYNAMIC_TIME_ZONE_INFORMATION_& of, char* out, okw_uptr cap) {
+    text t;
+    if (!zone(t, of) || t.n > cap) return 0;
+    for (okw_uptr i = 0; i < t.n; ++i) out[i] = t.p[i];
+    return t.n;
 }
 
 void before(void* root) {
