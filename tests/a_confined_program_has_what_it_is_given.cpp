@@ -1495,7 +1495,9 @@ child desktop{"desktop", [](std::vector<std::string>) {
     int could = 0;
     if (os().open_clipboard(nullptr)) {
         if (os().clipboard(13 /* CF_UNICODETEXT */)) could |= 1;
-        if (os().empty_clipboard()) could |= 2;
+        // The first of these answers that it did it, whatever came of it.
+        os().empty_clipboard();
+        if (HANDLE mine = os().global(2, 4); mine && os().set_clipboard(13, mine) != nullptr) could |= 2;
         os().close_clipboard();
     }
     return 100 + could;
@@ -1514,10 +1516,22 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
     const int typed = ends("types", KAL_SPAWN_CONFINE, nullptr), free_typed = ends("types", 0, nullptr);
     std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
     expect(typed != 41) << "it types into the console";
+    const auto still_there = [&] {
+        if (!os().open_clipboard(o.window)) return false;
+        const bool is = os().clipboard(13) != nullptr;
+        os().close_clipboard();
+        return is;
+    };
     // Within a unit of its starter's, as whoever keeps account of what it starts has it.
-    const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr), within = ends("desktop", KAL_SPAWN_CONFINE, &unit), free = ends("desktop", 0, nullptr);
+    const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr);
+    const bool after_held = still_there();
+    const int within = ends("desktop", KAL_SPAWN_CONFINE, &unit);
+    const bool after_within = still_there();
+    const int free = ends("desktop", 0, nullptr);
     std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d\n", held, within, free);
     expect(held == 100 && within == 100) << "held " << held << ", within a unit " << within;
+    // A session with no desktop has no clipboard either.
+    if (free != 100) expect(after_held && after_within) << "what the person had on the clipboard is gone: " << after_held << after_within;
     kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }};
 
