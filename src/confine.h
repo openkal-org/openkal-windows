@@ -62,6 +62,9 @@ bool container_in(HANDLE token, wchar_t (&sid)[192]);
 // The access list a rendezvous pipe is made with, so that a program this user holds in a container reaches it
 // (openkal 0.27.4, clause 7.28: a connection at a name in a directory it was given). Null attributes where this
 // program is itself in a container, or the list cannot be made: the system's own list is then the pipe's.
+// What a program in one may do at such a pipe, and what whoever reaches it asks for: read, write and set its mode. The right to
+// append is not among them, for at a pipe that is the right to be one more listener there.
+inline constexpr unsigned long kReachesAListener = 0x0012019Bu;
 class rendezvous_security {
 public:
     rendezvous_security();

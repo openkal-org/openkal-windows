@@ -103,9 +103,10 @@ start's own folder. Without `SystemRoot` a program has no socket, confined or no
 **Programs outside.** A confined program listed two programs, itself and the system's idle one, opened none outside,
 and was refused by every service tried that starts a program for whoever asks: the task scheduler, WMI from `wmic`,
 PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop:
-the clipboard is refused it, a message to a window outside is refused, a window outside yields neither its title nor
+it reads nothing from the clipboard and puts nothing there, a message to a window outside is refused, a window outside yields neither its title nor
 its program, and an enumeration of windows gives none of another's. **A window is still found by its class or title**
-when both are known or guessed. It puts no box on the person's desktop for a program that fails to start in it: the
+when both are known or guessed, **and Windows 11 lets it empty the clipboard**: what was there is gone, and it does not
+learn what that was. A window station of its own would hold that, and no window of a confined program would be seen. It puts no box on the person's desktop for a program that fails to start in it: the
 mode that fails such errors is set upon it before it runs.
 
 **Names.** In a container a pipe has a name only among its container's (`\\.\pipe\LOCAL\`), which is where the

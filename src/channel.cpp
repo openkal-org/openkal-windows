@@ -319,7 +319,7 @@ bool may_be_given(HANDLE end) { return !is_channel(end) || !is_the_servers(end) 
 // What is said of the other end where this one goes to somebody who is not confined, and may do with it as they like: the
 // other is given to no confined program after this.
 kal_u32 said_of(HANDLE end) {
-    const auto told = static_cast<kal_u32>(okw::within_bound(end) ? okw::atomic::load(&holders()[okw::slot_of(end)]) : 0);
+    const kal_u32 told = kept_in(holders(), kal_conn{ okw::pack(end) });
     if (is_confined(told)) return told;
     if (const kal_uintptr other = partner_of(end); other != 0) {
         okw::atomic::store(&partners()[okw::slot_of(okw::unpack(other))], 0);
@@ -802,7 +802,7 @@ int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_
     }
     const kal_u64 began = ns == 0 ? 0 : kal_time_monotonic();
     for (;;) {
-        HANDLE h = CreateFileW(pipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_ | kAsWhoWrites, nullptr);
+        HANDLE h = CreateFileW(pipe, okw::confine::kReachesAListener, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED_ | kAsWhoWrites, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD mode = PIPE_READMODE_MESSAGE;
             if (!SetNamedPipeHandleState(h, &mode, nullptr, nullptr)) {

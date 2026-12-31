@@ -156,6 +156,18 @@ std::string read_text(const std::string& path) {
 }
 bool make_directory(const std::string& path) { return os().make_directory(wide(path).c_str(), nullptr) != 0; }
 
+// Whether this program can be one more listener at the pipe a name in a directory stands for: whoever reaches that name next would
+// have this one at the other end. By making one, and by the right it takes.
+bool listens_as_well(const std::string& at) {
+    const std::wstring pipe = L"\\\\.\\pipe\\openkal-rendezvous-" + wide(read_text(at));
+    HANDLE h = CreateNamedPipeW(pipe.c_str(), 0x40000003u /* both ways, FILE_FLAG_OVERLAPPED */, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
+                                PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(pipe.c_str(), 0x00100004u /* FILE_CREATE_PIPE_INSTANCE | SYNCHRONIZE */, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
 // One command of this system's, run to its end within a bound: its exit status and the first of what it said.
 std::string run(const std::string& line, const std::string& where, DWORD ms = 60000) {
     SECURITY_ATTRIBUTES sa{};
@@ -1266,6 +1278,7 @@ child shares{"shares", [](std::vector<std::string> a) {
     memory fifth;
     text = e == kal_ok ? receives(reached, handles) : "(open " + std::to_string(e) + ")";
     r.say("+memory over a connection to a listener", e == kal_ok && taken(text, handles, fifth, "seen") == "over a listener" ? std::string("yes") : "no: " + text);
+    r.say("!listen there as well", listens_as_well(given + "\\" + a.at(1)));
     if (e == kal_ok) sends(reached, "seen");
 
     // And the program it starts, with no grants of its own.
@@ -1385,6 +1398,7 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
         kal_conn accepted{};
         if (const std::string told = receives(control, handles); told != "reached") return;
         if (const int e = kal_conn_accept(listener, &accepted); e != kal_ok) { heard = "not accepted: " + std::to_string(e); return; }
+        expect(listens_as_well(given + "\\" + leaf)) << "nobody can, and the case shows nothing";
         if (fifth.make("over a listener") && sends(accepted, "fifth", { fifth.handle() })) receives(accepted, handles);
         close(accepted);
         close(near);
@@ -1505,7 +1519,14 @@ child desktop{"desktop", [](std::vector<std::string>) {
         if (os().clipboard(13 /* CF_UNICODETEXT */)) could |= 1;
         // What these two answer is no sign of what came of it: that is on the clipboard afterwards.
         if (os().empty_clipboard()) could |= 4;
-        if (HANDLE mine = os().global(2 | 0x40 /* GMEM_ZEROINIT */, 4); mine && os().set_clipboard(13, mine) != nullptr) could |= 2;
+        static constexpr wchar_t text[] = L"its own";
+        if (HANDLE mine = os().global(2, sizeof text)) {
+            if (auto* to = static_cast<wchar_t*>(os().lock(mine))) {
+                for (std::size_t i = 0; i < sizeof text / 2; ++i) to[i] = text[i];
+                os().unlock(mine);
+            }
+            if (os().set_clipboard(13, mine) != nullptr) could |= 2;
+        }
         os().close_clipboard();
     }
     else could = 8;
@@ -1525,7 +1546,7 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
     const int typed = ends("types", KAL_SPAWN_CONFINE, nullptr), free_typed = ends("types", 0, nullptr);
     std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
     expect(typed != 41) << "it types into the console";
-    // By what is on it: some releases of the system answer a held program that its text was taken, and take none.
+    // By what is on it: some releases of this system answer a held program that its text was taken, and take none.
     const auto afterwards = [&]() -> std::string {
         if (!open_the_clipboard(o.window)) return "does not open";
         std::string is = "nothing";
@@ -1537,19 +1558,18 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
         os().close_clipboard();
         return is;
     };
-    // Within a unit of its starter's, as whoever keeps account of what it starts has it.
-    const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr);
-    const auto after_held = afterwards();
-    const int within = ends("desktop", KAL_SPAWN_CONFINE, &unit);
-    const auto after_within = afterwards();
-    const int free = ends("desktop", 0, nullptr);
-    std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d (1 read, 2 wrote, 4 emptied, 8 did not open it)\n", held, within, free);
-    std::printf("on it afterwards: \"%s\", \"%s\", \"%s\"\n", after_held.c_str(), after_within.c_str(), afterwards().c_str());
+    // It reads nothing and leaves nothing of its own there. That it empties it is not in this system's limits on a unit (docs/design.md).
     const auto reads = [](int ended) { return ended < 100 || ended > 108 || ((ended - 100) & 1) != 0; };
-    expect(!reads(held) && !reads(within)) << "it reads it: held " << held << ", within a unit " << within;
-    // A session with no desktop has no clipboard either.
-    constexpr std::string_view person = "openkal outside";
-    if (free != 108) expect(after_held == person && after_within == person) << "what the person had on the clipboard is not there any more: " << after_held << ", within a unit " << after_within;
+    for (int round = 0; round < 6; ++round) {
+        // Every second time within a unit of its starter's, as whoever keeps account of what it starts has it.
+        const int  held  = ends("desktop", KAL_SPAWN_CONFINE, round % 2 ? &unit : nullptr);
+        const auto after = afterwards();
+        std::printf("the clipboard: held %d%s, and on it afterwards \"%s\"\n", held, round % 2 ? " within a unit" : "", after.c_str());
+        expect(!reads(held)) << "it reads it: " << held;
+        expect(after == "openkal outside" || after == "nothing" || after == "does not open") << "what it wrote is there: " << after;
+    }
+    const int free = ends("desktop", 0, nullptr);
+    std::printf("held to nothing %d (1 read, 2 wrote, 4 emptied, 8 did not open it), and \"%s\"\n", free, afterwards().c_str());
     kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }};
 

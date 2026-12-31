@@ -1237,7 +1237,7 @@ rendezvous_security::rendezvous_security() {
     // container has that integrity and would otherwise write nothing.
     struct { sid who; DWORD mask; } const allowed[] = {
         { user, 0x001F01FFu }, { system_account(), 0x001F01FFu }, { administrators(), 0x001F01FFu },
-        { everyone(), 0x00120089u }, { rendezvous_capability(), 0x0012019Fu },
+        { everyone(), 0x00120089u }, { rendezvous_capability(), kReachesAListener },
     };
     for (int i = 0; i < 20; ++i) sd_[i] = 0;
     sd_[0] = 1;
