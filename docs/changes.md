@@ -26,6 +26,9 @@ Newest first, as the README kept them before it was shortened; the README states
 **A directory that may only be read takes no place in the table of what is kept of a tree** (`src/rights.cpp`). The table has 64, for
 a record and for a tree that does not change; the 65th directory of a start that is only read was refused, or came without its rights.
 
+**`/etc` says the person's zone and language** (`src/etc.cpp`): `localtime`, a file of a zone (RFC 9636) that states no change and ends
+with the rule, and `locale.conf` with `LANG=`. A C library above openkal had no zone here and showed universal time.
+
 **A start gives 128 directories at most** (`kal_process_limits`), where it was 64: this system shows a directory at no other name than its
 own, so whoever makes an environment gives one that lies elsewhere at both of its names.
 

@@ -489,6 +489,25 @@ OKW_IMPORT void   OKW_API GetSystemTimePreciseAsFileTime(FILETIME*);
 OKW_IMPORT BOOL   OKW_API QueryPerformanceCounter(LARGE_INTEGER*);
 OKW_IMPORT BOOL   OKW_API QueryPerformanceFrequency(LARGE_INTEGER*);
 
+// The zone this system shows its time in, and the language and region the user chose (etc.cpp).
+struct SYSTEMTIME_ {
+    unsigned short wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+};
+struct DYNAMIC_TIME_ZONE_INFORMATION_ {
+    int            Bias;
+    wchar_t        StandardName[32];
+    SYSTEMTIME_    StandardDate;
+    int            StandardBias;
+    wchar_t        DaylightName[32];
+    SYSTEMTIME_    DaylightDate;
+    int            DaylightBias;
+    wchar_t        TimeZoneKeyName[128];
+    unsigned char  DynamicDaylightTimeDisabled;
+};
+static_assert(sizeof(DYNAMIC_TIME_ZONE_INFORMATION_) == 432);
+OKW_IMPORT DWORD  OKW_API GetDynamicTimeZoneInformation(DYNAMIC_TIME_ZONE_INFORMATION_*);
+OKW_IMPORT int    OKW_API GetUserDefaultLocaleName(LPWSTR, int);
+
 OKW_IMPORT int    OKW_API MultiByteToWideChar(UINT, DWORD, LPCSTR, int, LPWSTR, int);
 OKW_IMPORT int    OKW_API WideCharToMultiByte(UINT, DWORD, LPCWSTR, int, LPSTR, int,
                                    LPCSTR, BOOL*);

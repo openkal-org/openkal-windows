@@ -1,7 +1,8 @@
 // `/etc' (0.23.4): the directory this implementation supplies under that name,
 // holding what a C library above openkal reads of the network --- this system's
-// name servers, its hosts table, its trust roots --- written from this system's
-// own state (src/etc.cpp).
+// name servers, its hosts table, its trust roots --- and of its person --- the
+// time zone and the language --- written from this system's own state
+// (src/etc.cpp).
 //
 // Observed from copies of this program started with LOCALAPPDATA naming a
 // directory of this test's, so that the user's own directory is not written. A
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 #include "../src/win32.h"
+#include "../src/etc.h"
 #include <openkal/stream.h>
 #include <openkal/env.h>
 #include <openkal/fs.h>
@@ -190,6 +192,11 @@ child etc_read{"etc-read", [](std::vector<std::string>) {
     if (roots.rfind("-----BEGIN CERTIFICATE-----\n", 0) != 0
         || roots.find("-----END CERTIFICATE-----\n") == std::string::npos)
         return 17;
+    std::string zone, locale;
+    if (!slurp(etc, "localtime", zone)) return 18;
+    if (zone.rfind("TZif2", 0) != 0 || zone.back() != '\n' || zone[zone.rfind('\n', zone.size() - 2) + 1] != '<') return 19;
+    if (!slurp(etc, "locale.conf", locale)) return 21;
+    if (locale.rfind("LANG=", 0) != 0 || locale.find(".UTF-8\n") == std::string::npos) return 22;
     return 0;
 }};
 
@@ -225,15 +232,15 @@ UTest etc_is_written_from_the_system_test{"etc_is_written_from_the_system", [] {
         << "a copy reads name servers, a hosts table that maps localhost and the roots beneath /etc";
 
     const std::string at = mine + "/openkal/etc/";
-    const char* const files[3] = { "resolv.conf", "hosts", "ssl/cert.pem" };
-    kal_u64 first[3];
-    for (int i = 0; i < 3; ++i) {
+    const char* const files[5] = { "resolv.conf", "hosts", "ssl/cert.pem", "localtime", "locale.conf" };
+    kal_u64 first[5];
+    for (int i = 0; i < 5; ++i) {
         first[i] = written(work, at + files[i]);
         expect(first[i] != 0u) << files[i] << " is beneath the directory LOCALAPPDATA names";
     }
 
     expect(eq(run(volume, self, "etc-read", environment), 0)) << "a second copy reads the same";
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 5; ++i)
         expect(eq(written(work, at + files[i]), first[i]))
             << files[i] << " is not written again when nothing it is written from changed";
 
@@ -242,4 +249,31 @@ UTest etc_is_written_from_the_system_test{"etc_is_written_from_the_system", [] {
 
     remove_tree(work, mine);
     std::printf("openkal-windows: /etc is written from the system\n");
+}};
+
+// What a file of a zone ends with is the rule a C library reads (RFC 9636, 3.3).
+UTest the_zone_is_a_rule_test{"the_zone_is_a_rule", [] {
+    const auto rule = [](int bias, SYSTEMTIME_ daylight, SYSTEMTIME_ standard, bool off = false) {
+        DYNAMIC_TIME_ZONE_INFORMATION_ z{};
+        z.Bias = bias;
+        z.DaylightBias = -60;
+        z.DaylightDate = daylight;
+        z.StandardDate = standard;
+        z.DynamicDaylightTimeDisabled = off;
+        char file[256];
+        const std::string all(file, okw::etc::zone_file(z, file, sizeof file));
+        return all.size() < 2 || all.back() != '\n' ? std::string{"none"} : all.substr(all.rfind('\n', all.size() - 2) + 1, all.size() - 2 - all.rfind('\n', all.size() - 2));
+    };
+    // Month, day of the week, which of its weeks, hour.
+    const auto on = [](unsigned short month, unsigned short day, unsigned short week, unsigned short hour) {
+        SYSTEMTIME_ t{};
+        t.wMonth = month, t.wDayOfWeek = day, t.wDay = week, t.wHour = hour;
+        return t;
+    };
+    expect(eq(rule(300, on(3, 0, 2, 2), on(11, 0, 1, 2)), std::string{"<-05>5<-04>4,M3.2.0/2,M11.1.0/2"})) << "New York";
+    expect(eq(rule(300, on(3, 0, 2, 2), on(11, 0, 1, 2), true), std::string{"<-05>5"})) << "where the person has no change of it";
+    expect(eq(rule(-540, {}, {}), std::string{"<+09>-9"})) << "Tokyo";
+    expect(eq(rule(-345, {}, {}), std::string{"<+0545>-5:45"})) << "Kathmandu";
+    expect(eq(rule(0, on(3, 0, 5, 1), on(10, 0, 5, 2)), std::string{"<+00>0<+01>-1,M3.5.0/1,M10.5.0/2"})) << "London";
+    expect(eq(rule(0, {}, {}), std::string{"<+00>0"}));
 }};
