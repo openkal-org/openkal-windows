@@ -1446,6 +1446,80 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     kal_close(kal_handle{ KAL_KIND_LISTENER, listener.h });
 }};
 
+namespace {
+
+// This program's copy in the directory `given', which is `d', with the connection as its input.
+started starts_at(kal_dir d, const std::string& given, const std::vector<std::string>& command, kal_conn end, kal_uintptr flags) {
+    std::vector<const char*> words;
+    std::vector<kal_uintptr> lens;
+    for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+    const kal_preopen grant{ d, given.data(), given.size() };
+    const bool confined = (flags & KAL_SPAWN_CONFINE) != 0;
+    const kal_spawn how{ d, d, nullptr, confined ? &grant : nullptr, confined ? 1u : 0u, flags };
+    const kal_spawn_streams streams{ kal_stream_of(connection(end)), kal_stderr(), kal_stderr() };
+    started t;
+    t.error = kal_process_spawn(&how, "copy.exe", 8, words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+    return t;
+}
+
+// Low integrity, for good, as a program gives up its rights.
+bool gives_up_its_rights() {
+    using Set = long (OKW_API*)(HANDLE, int, void*, ULONG);
+    const auto set = call<Set>(L"ntdll.dll", "NtSetInformationToken");
+    HANDLE token = nullptr;
+    if (!set || NtOpenProcessToken(GetCurrentProcess(), 0x0080u | TOKEN_QUERY_, &token) < 0) return false;   // TOKEN_ADJUST_DEFAULT
+    unsigned char low[12] = { 1, 1, 0, 0, 0, 0, 0, 16, 0x00, 0x10, 0, 0 };                                  // S-1-16-4096
+    struct { void* sid; DWORD attributes; } label{ low, 0x20u };                                             // SE_GROUP_INTEGRITY
+    return set(token, kTokenIntegrityLevel, &label, sizeof label) >= 0;
+}
+
+}  // namespace
+
+// Meets the confined one, gives up its rights, and hands it memory after that: neither of the two is above the other then, and one is in
+// a container.
+child serves{"serves", [](std::vector<std::string>) {
+    kal_conn up{};
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    memory own, its;
+    if (!own.make("from one without rights")) return 2;
+    std::vector<kal_handle> handles;
+    const std::string said = receives(up, handles);
+    if (taken(said, handles, its, "seen") != "from the confined program") return 3;
+    if (!gives_up_its_rights()) return 4;
+    if (!sends(up, "mine", { own.handle() })) return 5;
+    return receives(up, handles) == "read" ? 40 : 6;
+}};
+child is_served{"is-served", [](std::vector<std::string>) {
+    kal_conn up{};
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    memory own, its;
+    if (!own.make("from the confined program") || !sends(up, "mine", { own.handle() })) return 2;
+    std::vector<kal_handle> handles;
+    const std::string said = receives(up, handles), text = taken(said, handles, its);
+    if (text != "from one without rights") return std::printf("--- it was handed: %s\n", text.c_str()), std::fflush(stdout), 3;
+    return own.read(1024) == "seen" && sends(up, "read") ? 40 : 4;
+}};
+
+UTest what_it_is_handed{"a_program_that_gave_up_its_rights_hands_a_confined_one_memory", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    scratch s("served");
+    const std::string given = s.dir("given");
+    expect(os().copy_file(wide(self()).c_str(), wide(given + "\\copy.exe").c_str(), 0) != 0);
+    const kal_dir d = opened(given);
+    // The end that made the pipe is with the one that is not confined, and that one starts first: as a machine's processors are given it.
+    kal_conn one{}, two{};
+    expect(fatal(kal_conn_pair(kMessages, &one, &two) == kal_ok));
+    const started server = starts_at(d, given, command_of("serves", {}), one, 0);
+    expect(fatal(server.error == kal_ok)) << "kal " << server.error;
+    close(one);
+    const started served = starts_at(d, given, command_of("is-served", {}), two, KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK);
+    expect(fatal(served.error == kal_ok)) << "kal " << served.error;
+    close(two);
+    expect(finished(served) == 40) << "it had what it was handed";
+    expect(finished(server) == 40) << "and it was heard";
+}};
+
 // Says over its input that a handle is to be taken out of a program it names: its starter, or itself where the value names a
 // program and no handle; and then sends one of its own.
 child names{"names", [](std::vector<std::string> a) {
@@ -1482,14 +1556,7 @@ UTest what_it_names{"a_confined_program_names_nobody_else_in_a_message", [] {
         const kal_conn ours = made_it ? two : one, theirs = made_it ? one : two;
         HANDLE kept = CreateFileW(wide(self()).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         const std::vector<std::string> command = command_of("names", { std::to_string(GetCurrentProcessId()), std::to_string(reinterpret_cast<std::uintptr_t>(kept)) });
-        std::vector<const char*> words;
-        std::vector<kal_uintptr> lens;
-        for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
-        const kal_preopen grant{ d, given.data(), given.size() };
-        const kal_spawn how{ d, d, nullptr, &grant, 1, KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK };
-        const kal_spawn_streams streams{ kal_stream_of(connection(theirs)), kal_stderr(), kal_stderr() };
-        started t;
-        t.error = kal_process_spawn(&how, "copy.exe", 8, words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+        const started t = starts_at(d, given, command, theirs, KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK);
         expect(fatal(t.error == kal_ok)) << "kal " << t.error;
         close(theirs);
         std::vector<kal_handle> handles;

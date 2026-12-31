@@ -90,7 +90,9 @@ pair it made and gave an end of (at the start, or in a message), from the connec
 sent the connection, and otherwise from what was last received on it. A program that was given an end by another than
 its maker, and has sent nothing on it, is not known, and the handle does not arrive. Who wrote a message is not taken
 from the message: the system says it at the end that made the pipe, and at the other end whoever gave that away told it
-(`other_end`), so that a program in a container has nothing taken out of a program it only names. Memory without a name (clause
+(`other_end`), so that a program in a container has nothing taken out of a program it only names. Of a pair whose ends go
+to two programs, the second is therefore the confined one's: the first, which made the pipe, is refused to it once the
+other has gone. Memory without a name (clause
 7.23) is a file in the maker's temporary directory, which in a container is the start's own.
 
 **What a confined program starts** is in the same container. Started with no grants of its own, it is given its

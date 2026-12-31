@@ -29,7 +29,8 @@
 // the count is marked with `kPlaced', and the second word names the receiver. The sender knows the receiver
 // by what it received from it, so such a program speaks before it is given a handle. Values that somebody else
 // says are the receiver's own are believed by a program below medium integrity alone, which is what whoever
-// it speaks to is above; any other is told `kal_err_io'.
+// it speaks to is above; any other is told `kal_err_io'. One in a container is given them by whoever is not in it, who may
+// have given up their rights and be no higher (0.24.14).
 //
 // WHOM A MESSAGE NAMES IS NOT BELIEVED, but held against who is at the other end (0.24.14, `other_end'). A confined
 // program names any program of the person's it likes, and one that is not confined can open them all: it took what the
@@ -333,8 +334,10 @@ HANDLE placed_into(kal_conn c, kal_u32* id) {
     if ((*id = kept_in(speakers(), c)) == 0) return nullptr;
     HANDLE receiver = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *id);
     if (receiver == nullptr) return nullptr;
-    const kal_u32 level = integrity(receiver);
-    if (level < kMediumIntegrity && level < integrity(GetCurrentProcess())) return receiver;
+    // One in a container opens nobody outside of it, be they as low as itself: a program that gave up its rights puts them in as well.
+    const kal_u32 level = integrity(receiver), its = standing_of(receiver) & ~kLevel;
+    const bool apart = its != 0 && its != (standing_of(GetCurrentProcess()) & ~kLevel);
+    if (level < kMediumIntegrity && (apart || level < integrity(GetCurrentProcess()))) return receiver;
     CloseHandle(receiver);
     return nullptr;
 }
