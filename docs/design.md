@@ -100,7 +100,8 @@ starter's, at the same names and with the same rights: the volumes it would othe
 
 **The program's named values.** A start in a container is refused where they lack `LOCALAPPDATA`, so where the caller
 states the values, `LOCALAPPDATA`, `TEMP` and `TMP` it leaves out are the starter's, which this system rewrites to the
-start's own folder. Without `SystemRoot` a program has no socket, confined or not, and no name to listen at.
+start's own folder. Without `SystemRoot` a program has no socket, confined or not, and no name to listen or connect at:
+where the values leave it out, every start has the starter's.
 
 **Programs outside.** A confined program listed two programs, itself and the system's idle one, opened none outside,
 and was refused by every service tried that starts a program for whoever asks: the task scheduler, WMI from `wmic`,

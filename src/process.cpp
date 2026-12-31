@@ -920,16 +920,17 @@ struct environment {
         return true;
     }
 
-    // A START IN A CONTAINER IS REFUSED WHERE ITS NAMED VALUES LACK LOCALAPPDATA, which this system rewrites to the
-    // start's own folder there, TEMP and TMP with it. A caller that states its program's values states none of these,
-    // so those it leaves out are taken from this program's (0.24.14): what the started program reads is its own folder.
-    static constexpr const char* kSystemNames[3] = { "LOCALAPPDATA", "TEMP", "TMP" };
-    static bool wanted(const wchar_t* entry, okw_uptr n, const char** envp, const kal_uintptr* lens, kal_uintptr envc) {
-        for (const char* name : kSystemNames) {
+    // WHAT THIS SYSTEM GIVES NOTHING WITHOUT. A caller that states its program's values states what they mean to say, and nothing of this
+    // system: what it leaves out of these is taken from this program's (0.24.14). Without SystemRoot a program has no socket, and so no
+    // name to listen or connect at; a start in a container is refused without LOCALAPPDATA, which is the start's own folder there, TEMP
+    // and TMP with it.
+    static bool wanted(const wchar_t* entry, okw_uptr n, const char** envp, const kal_uintptr* lens, kal_uintptr envc, bool contained) {
+        static constexpr const char* kNames[] = { "SYSTEMROOT", "LOCALAPPDATA", "TEMP", "TMP" };
+        for (const char* name : kNames) {
             if (!named(entry, n, name)) continue;
             for (kal_uintptr i = 0; i < envc; ++i)
                 if (named(envp[i], lens[i], name)) return false;
-            return true;
+            return contained || name == kNames[0];
         }
         return false;
     }
@@ -969,7 +970,7 @@ struct environment {
 
         // The rest, measured: no unit of this system's encoding is made of
         // fewer than one byte of the caller's.
-        wchar_t* own = envc == 0 || contained ? GetEnvironmentStringsW() : nullptr;
+        wchar_t* own = GetEnvironmentStringsW();
         okw_uptr total = extra_len + 2;
         if (envc > 0) for (kal_uintptr i = 0; i < envc; ++i) total += lens[i] + 1;
         if (own) { const wchar_t* p = own; while (*p) { while (*p) { ++p; ++total; } ++p; ++total; } }
@@ -983,7 +984,7 @@ struct environment {
             for (const wchar_t* p = own; p && *p;) {
                 okw_uptr n = 0;
                 while (p[n]) ++n;
-                if (wanted(p, n, envp, lens, envc)) { for (okw_uptr k = 0; k <= n; ++k) w[at++] = p[k]; }
+                if (wanted(p, n, envp, lens, envc, contained)) { for (okw_uptr k = 0; k <= n; ++k) w[at++] = p[k]; }
                 p += n + 1;
             }
             if (own) FreeEnvironmentStringsW(own);

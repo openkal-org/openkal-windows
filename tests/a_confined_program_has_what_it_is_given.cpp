@@ -1369,14 +1369,12 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     // As a plugin's host asks for one it does not trust: held to its grants and off every network.
     const kal_spawn how{ volume_of(at_self), d, nullptr, grants, 2, KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK };
     const kal_spawn_streams streams{ kal_stream_of(connection(far)), kal_stderr(), kal_stderr() };
-    // Named values of its starter's choosing: one of its own, and the system's directory, without which this system
-    // gives no program a socket, and so no name to listen at (net.cpp). What a start in a container needs beyond
-    // that, the implementation supplies.
-    const std::string root = "SystemRoot=" + variable("SystemRoot");
-    const char* values[2] = { "OKW_GIVEN=1", root.c_str() };
-    const kal_uintptr value_lengths[2] = { 11, root.size() };
+    // A named value of its starter's choosing. What this system gives no program anything without, the implementation supplies: a socket,
+    // and so a name to listen or connect at, needs SystemRoot (net.cpp), and a start in a container the directories it rewrites.
+    const char* values[1] = { "OKW_GIVEN=1" };
+    const kal_uintptr value_lengths[1] = { 11 };
     started t;
-    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), values, value_lengths, 2, &streams, &t.p);
+    t.error = kal_process_spawn(&how, rel.data(), rel.size(), words.data(), lens.data(), words.size(), values, value_lengths, 1, &streams, &t.p);
     expect(fatal(t.error == kal_ok)) << "started " << t.error;
     close(far);
 

@@ -25,7 +25,8 @@ Newest first, as the README kept them before it was shortened; the README states
   whoever gives it away tells. The end that made a pipe is given to a confined program while the other one is still this program's,
   and is `kal_err_not_supported` after that.
 - A program started from within a container with no grants of its own is given its starter's, at the same names.
-- A confined start whose caller states the program's named values has `LOCALAPPDATA`, `TEMP` and `TMP` supplied.
+- A start whose caller states the program's named values has `SystemRoot` supplied, without which a program has no socket and no name to
+  listen or connect at; a confined one `LOCALAPPDATA`, `TEMP` and `TMP` as well.
 - **A program in a container is no second listener** at a pipe it may connect to: the right to append is that right there, and
   it is not given (`kReachesAListener`).
 - A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
