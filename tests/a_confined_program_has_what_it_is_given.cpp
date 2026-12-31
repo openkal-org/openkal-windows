@@ -1510,8 +1510,7 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
         return finished(start(command_of(errand, {}), flags ? std::vector<std::string>{ o.given } : std::vector<std::string>{}, {}, o.given, flags, job));
     };
     const bool made = GetConsoleCP() == 0 && os().allocate_console() != 0;
-    kal_job unit{};
-    expect(fatal(kal_job_open(&unit) == kal_ok));
+    kal_job unit{};    // the first start in it makes it
     const int typed = ends("types", KAL_SPAWN_CONFINE, nullptr), free_typed = ends("types", 0, nullptr);
     std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
     expect(typed != 41) << "it types into the console";
