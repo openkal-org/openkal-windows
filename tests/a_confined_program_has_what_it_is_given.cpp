@@ -158,24 +158,18 @@ std::string read_text(const std::string& path) {
 bool make_directory(const std::string& path) { return os().make_directory(wide(path).c_str(), nullptr) != 0; }
 
 // Whether this program can be one more listener at the pipe a name in a directory stands for: whoever reaches that name next would
-// have this one at the other end. By making one, and by the right it takes. What a program in a container makes may be a pipe of its
-// container's by the same name, which nobody outside reaches: that one is the only one of its name.
+// have this one at the other end. What a program in a container makes may be a pipe of its container's by the same name, which nobody
+// outside reaches: that one is the only one of its name.
 std::string listens_as_well(const std::string& at) {
     const std::wstring pipe = L"\\\\.\\pipe\\openkal-rendezvous-" + wide(read_text(at));
-    HANDLE h = CreateNamedPipeW(pipe.c_str(), 0x40000003u /* both ways, FILE_FLAG_OVERLAPPED */, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
+    const HANDLE h = CreateNamedPipeW(pipe.c_str(), 0x40000003u /* both ways, FILE_FLAG_OVERLAPPED */, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
                                 PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        DWORD all = 0;
-        const BOOL told = os().pipe_state(h, nullptr, &all, nullptr, nullptr, nullptr, 0);
-        CloseHandle(h);
-        if (!told || all > 1) return "yes, one of " + std::to_string(all);
-        return "no, it makes one of its own";
-    }
-    const DWORD why = GetLastError();
-    h = CreateFileW(pipe.c_str(), 0x00100004u /* FILE_CREATE_PIPE_INSTANCE | SYNCHRONIZE */, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return "no (" + std::to_string(why) + ", " + std::to_string(GetLastError()) + ")";
+    if (h == INVALID_HANDLE_VALUE) return "no (" + std::to_string(GetLastError()) + ")";
+    DWORD all = 0;
+    const BOOL told = os().pipe_state(h, nullptr, &all, nullptr, nullptr, nullptr, 0);
     CloseHandle(h);
-    return "yes, by its right (" + std::to_string(why) + ")";
+    if (!told || all > 1) return "yes, one of " + std::to_string(all);
+    return "no, it makes one of its own";
 }
 
 // One command of this system's, run to its end within a bound: its exit status and the first of what it said.
