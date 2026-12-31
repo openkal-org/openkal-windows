@@ -91,5 +91,20 @@ UTest attenuation_returns_its_place_test{"attenuation_returns_its_place", [] {
         if (rc == kal_ok) kal_close(kal_handle{KAL_KIND_DIR, (again).h});
     }
 
+    // What may only be read has nothing to keep, and is no place of the table: a run is given a hundred such directories.
+    kal_dir read[300] = {};
+    int held = 0;
+    for (; held < 300; ++held) {
+        kal_dir_rights rights{};
+        rights.self_size = sizeof rights;
+        rights.flags = KAL_DIR_READ_ONLY;
+        if (kal_fs_dir_attenuate(cwd, &rights, &read[held]) != kal_ok) break;
+    }
+    check(held == 300, "directories that may only be read are held at once as handles are");
+    for (int i = 0; i < held; ++i) {
+        check(kal_fs_mkdir(read[i], "okw-attenuation-made.tmp", 24) == kal_err_permission, "nothing is made in one of them");
+        kal_close(kal_handle{KAL_KIND_DIR, (read[i]).h});
+    }
+
     std::printf("openkal-windows: a closed attenuation gives its place back\n");
 }};

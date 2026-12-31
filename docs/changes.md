@@ -23,6 +23,9 @@ Newest first, as the README kept them before it was shortened; the README states
 - A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
   among the container's own names. A path is named there also where the system does not tell its drive's letter.
 
+**A directory that may only be read takes no place in the table of what is kept of a tree** (`src/rights.cpp`). The table has 64, for
+a record and for a tree that does not change; the 65th directory of a start that is only read was refused, or came without its rights.
+
 ## What 0.24.13 mends
 
 **A connection that was just accepted is received from while another context sends upon it** (`src/event.cpp`). The receive was
