@@ -42,6 +42,7 @@ GetCurrentProcessId
 GetCurrentThread
 GetCurrentThreadId
 GetCurrentThreadStackLimits
+GetDynamicTimeZoneInformation
 GetEnvironmentStringsW
 GetExitCodeProcess
 GetFileType
@@ -70,6 +71,7 @@ GetSystemTimePreciseAsFileTime
 GetTempPathW
 GetThreadContext
 GetThreadTimes
+GetUserDefaultLocaleName
 GlobalMemoryStatusEx
 HeapAlloc
 HeapFree
