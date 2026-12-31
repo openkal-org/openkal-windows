@@ -51,6 +51,13 @@ private:
     start* s_ = nullptr;
 };
 
+// A DIRECTORY FOR A CONFINED PROGRAM THAT RUNS ALREADY (openkal 0.27.8, clause 7.22, `KAL_CONN_PROP_DIRS_CONFINED'). A handle is
+// not enough in a container: the system asks at each name beneath whether the container may reach it. The container
+// `process' is in is given the directory as it would have been at its start, and that is taken back with the rest of what it has, or
+// where another program started it, when `process' has ended. Returns a kal_err value; on any other than kal_ok the
+// program has the handle and finds nothing beneath it.
+int hand_over(HANDLE process, HANDLE dir, bool writable);
+
 // A program that was waited for: what its start was given is taken back now where nothing of its unit runs.
 void ended(HANDLE process);
 

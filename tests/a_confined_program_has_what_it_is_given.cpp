@@ -1672,3 +1672,151 @@ UTest what_it_costs{"what_a_confined_start_costs", [] {
                 "10,000 files in 100 directories %.0f ms (%.0f)\n",
                 plain.first, plain.second, held.first, held.second, many.first, many.second);
 }};
+
+// --- directories that come while it runs -------------------------------------
+namespace {
+
+kal_handle directory(const std::string& path, bool only_read = false) { return kal_handle{ KAL_KIND_DIR, opened(path, only_read).h }; }
+std::string may(kal_dir d, const char* name, kal_uintptr how) {
+    kal_file f{};
+    const int e = kal_fs_open(d, name, std::strlen(name), how, &f);
+    if (e == kal_ok) kal_close(kal_handle{ KAL_KIND_FILE, f.h });
+    return e == kal_ok ? "yes" : "no" + std::to_string(e);
+}
+// What a program finds of two directories it was sent: one to write in, one to read.
+std::string finds(const std::vector<kal_handle>& got) {
+    if (got.size() != 2 || got[0].kind != KAL_KIND_DIR || got[1].kind != KAL_KIND_DIR) return "not two directories";
+    const kal_dir to_write{ got[0].h }, to_read{ got[1].h };
+    return "read " + may(to_write, "file", KAL_OPEN_READ) + ", beneath " + may(to_write, "in/file", KAL_OPEN_READ) + ", write "
+         + may(to_write, "in/new", KAL_OPEN_WRITE | KAL_OPEN_CREATE) + "; read " + may(to_read, "file", KAL_OPEN_READ) + ", write "
+         + may(to_read, "new", KAL_OPEN_WRITE | KAL_OPEN_CREATE);
+}
+const std::string kAsMeant = "read yes, beneath yes, write yes; read yes, write no6";
+
+}  // namespace
+
+// It is sent two directories by whoever started it, then a connection to somebody else, who sends two more over that once it has
+// spoken; and says of each two what it finds. Then it sends on what it was given first, and is sent that by them.
+child is_handed{"is-handed", [](std::vector<std::string>) {
+    kal_conn up{};
+    std::vector<kal_handle> got;
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    receives(up, got);
+    if (!sends(up, finds(got))) return 2;
+    receives(up, got);
+    if (got.size() != 1 || got[0].kind != KAL_KIND_CONN) return 3;
+    const kal_conn other{ got[0].h };
+    if (!sends(other, "here")) return 4;
+    receives(other, got);
+    if (!sends(up, finds(got))) return 5;
+    receives(up, got);    // until it has been read, and what it had is looked at
+    return 7;
+}};
+// Somebody else, held to nothing: its input is a connection it takes the other one from.
+child hands{"hands", [](std::vector<std::string> a) {
+    // <a directory to write in> <one to read>
+    kal_conn up{};
+    std::vector<kal_handle> got;
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    receives(up, got);
+    if (got.size() != 1 || got[0].kind != KAL_KIND_CONN) return 2;
+    const kal_conn to{ got[0].h };
+    if (receives(to, got) != "here") return 3;
+    if (!sends(to, "two", { directory(a.at(0)), directory(a.at(1), true) })) return 4;
+    receives(up, got);    // what it gave is taken back while it runs
+    return 7;
+}};
+
+UTest directories_that_come_later{"a_directory_that_comes_later_is_of_use_to_a_confined_program", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    expect((kal_props(KAL_IFACE_CONN) & ((kal_uintptr)1u << 5)) != 0) << "KAL_CONN_PROP_DIRS_CONFINED";
+    scratch s("later");
+    const std::string given = s.dir("given");
+    std::vector<std::string> made;
+    for (const char* name : { "write", "read", "write-too", "read-too" }) {
+        made.push_back(s.dir(name));
+        write_text(made.back() + "\\file", "x");
+        make_directory(made.back() + "\\in");
+        write_text(made.back() + "\\in\\file", "y");
+        write_text(made.back() + "\\in\\new", "made before");
+    }
+    expect(os().copy_file(wide(self()).c_str(), wide(given + "\\copy.exe").c_str(), 0) != 0);
+    const auto before = lists_of(s.top);
+    const int  records_before = records();
+    const kal_dir d = opened(given);
+
+    kal_conn held{}, its{}, free_one{}, theirs{}, one{}, two{};
+    for (auto [a, b] : { std::pair{ &held, &its }, { &free_one, &theirs }, { &one, &two } }) expect(fatal(kal_conn_pair(kMessages, a, b) == kal_ok));
+    const started h = starts_at(d, given, command_of("is-handed", {}), its, KAL_SPAWN_CONFINE | KAL_SPAWN_OWN_NETWORK);
+    const started o = starts_at(d, given, command_of("hands", { made[2], made[3] }), theirs, 0);
+    expect(fatal(h.error == kal_ok && o.error == kal_ok)) << h.error << " " << o.error;
+    close(its), close(theirs);
+
+    std::vector<kal_handle> got;
+    expect(sends(held, "two", { directory(made[0]), directory(made[1], true) }));
+    const std::string by_its_starter = receives(held, got);
+    expect(by_its_starter == kAsMeant) << by_its_starter;
+    expect(!differences(before, lists_of(s.top)).empty()) << "nothing was given, and the case shows nothing";
+    // The second end is for whoever is held.
+    expect(sends(free_one, "it", { connection(one) }) && sends(held, "it", { connection(two) }));
+    close(one), close(two);
+    const std::string by_another = receives(held, got);
+    expect(by_another == kAsMeant) << by_another;
+    expect(records() > records_before) << "what another gave is recorded";
+
+    expect(sends(held, "enough"));
+    expect(finished(h) == 7);
+    // Taken back with its end, also what was given by one that did not start it and runs still.
+    const std::string left = left_after(before, s.top);
+    expect(left.empty()) << "lists left changed:" << left;
+    expect(records_after(records_before) <= records_before);
+    expect(sends(free_one, "enough"));
+    expect(finished(o) == 7);
+    close(held), close(free_one);
+}};
+
+// What a confined program sends on is of no more use to another confined one than it is to nobody: whoever is between them vouches for
+// nothing they did not open.
+child sends_one{"sends-one", [](std::vector<std::string>) {
+    kal_conn up{};
+    std::vector<kal_handle> got;
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    kal_dir d{};
+    char name[1024];
+    kal_uintptr len = 0;
+    if (kal_fs_preopen(0, &d, name, sizeof name, &len) != kal_ok) return 2;
+    if (!sends(up, "mine", { kal_handle{ KAL_KIND_DIR, d.h } })) return 3;
+    receives(up, got);
+    return 7;
+}};
+child looks_into_one{"looks-into-one", [](std::vector<std::string>) {
+    kal_conn up{};
+    std::vector<kal_handle> got;
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    receives(up, got);
+    return got.size() == 1 && got[0].kind == KAL_KIND_DIR && may(kal_dir{ got[0].h }, "secret", KAL_OPEN_READ) == "no6" ? 7 : 2;
+}};
+UTest what_is_sent_on{"what_a_confined_program_sends_on_is_vouched_for_by_nobody", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    scratch s("on");
+    const std::string first = s.dir("first"), second = s.dir("second");
+    write_text(first + "\\secret", "x");
+    for (const auto& at : { first, second }) expect(os().copy_file(wide(self()).c_str(), wide(at + "\\copy.exe").c_str(), 0) != 0);
+    kal_conn a{}, its{}, b{}, theirs{};
+    expect(fatal(kal_conn_pair(kMessages, &a, &its) == kal_ok && kal_conn_pair(kMessages, &b, &theirs) == kal_ok));
+    const started one = starts_at(opened(first), first, command_of("sends-one", {}), its, KAL_SPAWN_CONFINE);
+    const started two = starts_at(opened(second), second, command_of("looks-into-one", {}), theirs, KAL_SPAWN_CONFINE);
+    expect(fatal(one.error == kal_ok && two.error == kal_ok)) << one.error << " " << two.error;
+    close(its), close(theirs);
+    std::vector<kal_handle> got;
+    receives(a, got);
+    expect(fatal(got.size() == 1 && got[0].kind == KAL_KIND_DIR)) << got.size();
+    expect(may(kal_dir{ got[0].h }, "secret", KAL_OPEN_READ) == "yes") << "it is of use here";
+    expect(sends(b, "it", got));
+    expect(finished(two) == 7) << "it reads what the other one was given";
+    expect(sends(a, "enough"));
+    expect(finished(one) == 7);
+    close(a), close(b);
+}};

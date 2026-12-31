@@ -101,6 +101,9 @@ struct system_calls {
     long (OKW_API* create_profile)(LPCWSTR, LPCWSTR, LPCWSTR, void*, DWORD, void**);
     long (OKW_API* delete_profile)(LPCWSTR);
     void* (OKW_API* free_sid)(void*);
+    // A wait for one program, whose end is told on a thread of this system's; not asked for in `complete'.
+    int (OKW_API* begin_wait)(HANDLE*, HANDLE, void (OKW_API*)(void*, unsigned char), void*, DWORD, DWORD);
+    int (OKW_API* end_wait)(HANDLE);
     bool complete() const {
         return create_key && open_key && set_value && query_value && next_key && delete_key && close_key
             && derive && create_profile && delete_profile && free_sid;
@@ -126,6 +129,9 @@ const system_calls& calls() {
         put(c.derive, userenv, "DeriveAppContainerSidFromAppContainerName");
         put(c.create_profile, userenv, "CreateAppContainerProfile");
         put(c.delete_profile, userenv, "DeleteAppContainerProfile");
+        static const wchar_t kernel[] = L"kernel32.dll";
+        put(c.begin_wait, kernel, "RegisterWaitForSingleObject");
+        put(c.end_wait, kernel, "UnregisterWait");
         okw::atomic::store(&found, 1);
     }
     return c;
@@ -501,6 +507,7 @@ struct start {
     wchar_t name[40];
     HANDLE  job;
     DWORD   pid;
+    HANDLE  program, waits;    // of a directory handed to a program another one started (`hand_over'): that program, and no unit
     entry*  entries;
     okw_u32 count, room;
     bool    recorded, profiled;
@@ -559,6 +566,26 @@ bool add_above(start& s, const wchar_t* path, okw_uptr n) {
         if (!there && !add(s, kThroughOnly, path, len)) return false;
     }
     return true;
+}
+
+// A directory with all that is beneath it, for `s' to be given; nothing is added where every container has it already.
+int add_tree(start& s, HANDLE dir, const wchar_t* path, okw_uptr n, bool writable) {
+    okw::io_status_block io{};
+    struct { okw::file_fs_attribute_information info; wchar_t rest[32]; } volume{};
+    const long q = okw::NtQueryVolumeInformationFile(dir, &io, &volume, sizeof volume, okw::fs_attribute_information_class);
+    if (!(okw::ok(q) || q == okw::status_buffer_overflow) || !(volume.info.attributes & okw::fs_persistent_acls))
+        return kal_err_not_supported;    // a volume that records no list holds nobody to one
+    if (HANDLE top = reopened(dir, kChangeDirectory)) {
+        if (add(s, writable ? kTreeWrite : kTreeRead, path, n, top)) return kal_ok;
+        CloseHandle(top);
+        return kal_err_no_memory;
+    }
+    // One whose list this program may not change is given where every container has it.
+    HANDLE look = reopened(dir, READ_CONTROL_);
+    descriptor d;
+    const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead, s.less);
+    if (look) CloseHandle(look);
+    return is ? kal_ok : kal_err_permission;
 }
 
 // The object manager's device of nothing.
@@ -713,6 +740,27 @@ kal_u64 started_at(HANDLE process) {
     return (static_cast<kal_u64>(made_at.dwHighDateTime) << 32) | made_at.dwLowDateTime;
 }
 
+// The name of a record of what was handed over later has no profile of this system's (`hand_over').
+constexpr wchar_t kLent[] = L"openkal-lent.";
+bool is_lent(const wchar_t* name) {
+    okw_uptr i = 0;
+    while (kLent[i] && name[i] == kLent[i]) ++i;
+    return kLent[i] == 0;
+}
+// Such a name, or a start's: a word and twelve bytes nobody else has.
+int name_record(start& s, const wchar_t* word) {
+    unsigned char random[12];
+    if (const int rc = kal_random_fill(random, sizeof random); rc != kal_ok) return rc;
+    okw_uptr at = 0;
+    for (const wchar_t* p = word; *p; ++p) s.name[at++] = *p;
+    for (const unsigned char byte : random) {
+        s.name[at++] = L"0123456789abcdef"[byte >> 4];
+        s.name[at++] = L"0123456789abcdef"[byte & 15];
+    }
+    s.name[at] = 0;
+    return kal_ok;
+}
+
 bool write_record(const start& s, bool with_starter) {
     okw_uptr size = 24 + 68;
     for (okw_u32 i = 0; i < s.count; ++i) size += 8 + ((s.entries[i].len * 2 + 3) & ~okw_uptr{3});
@@ -788,7 +836,8 @@ void take_back(start& s) {
     release_entries(s);
     if (s.recorded && !(left && write_record(s, false))) erase_record(s.name);
     if (s.job) CloseHandle(s.job);
-    s.job = nullptr;
+    if (s.program) CloseHandle(s.program);
+    s.job = s.program = nullptr;
 }
 
 // One program at a time changes lists and records, of those of one session.
@@ -873,7 +922,8 @@ void sweep() {
                  && add(s, dword(p), reinterpret_cast<const wchar_t*>(p + 8), dword(p + 4));
             if (whole) p += 8 + ((dword(p + 4) * 2 + 3) & ~DWORD{3});
         }
-        s.recorded = s.profiled = whole;
+        s.recorded = whole;
+        s.profiled = whole && !is_lent(s.name);
         take_back(s);
     }
 }
@@ -883,6 +933,9 @@ SRWLOCK_ g_lock{};
 start*   g_running = nullptr;
 HANDLE   g_port = nullptr;
 
+// Whether nobody runs any more that what `s' was given is for.
+bool job_has_none(HANDLE job);
+bool is_over(const start& s) { return s.program ? WaitForSingleObject(s.program, 0) == WAIT_OBJECT_0 : job_has_none(s.job); }
 bool job_has_none(HANDLE job) {
     JOB_ACCOUNTING_ a{};
     return QueryInformationJobObject(job, JobObjectBasicAccountingInformation_, &a, sizeof a, nullptr) && a.ActiveProcesses == 0;
@@ -905,7 +958,7 @@ DWORD OKW_API watch_units(LPVOID) {
         if (!GetQueuedCompletionStatus(g_port, &message, &key, &detail, INFINITE) || message != kActiveProcessZero) continue;
         AcquireSRWLockExclusive(&g_lock);
         for (start* s = g_running; s; s = s->next)
-            if (reinterpret_cast<unsigned long long>(s) == key && job_has_none(s->job)) { finish(s); break; }
+            if (reinterpret_cast<unsigned long long>(s) == key && is_over(*s)) { finish(s); break; }
         ReleaseSRWLockExclusive(&g_lock);
     }
 }
@@ -928,7 +981,7 @@ void take_back_what_ended() {
     AcquireSRWLockExclusive(&g_lock);
     for (start* s = g_running; s;) {
         start* const next = s->next;
-        if (job_has_none(s->job)) finish(s);
+        if (is_over(*s)) finish(s);
         s = next;
     }
     ReleaseSRWLockExclusive(&g_lock);
@@ -1012,15 +1065,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
     const one_at_a_time only;
     sweep();
 
-    unsigned char random[12];
-    if (const int rc = kal_random_fill(random, sizeof random); rc != kal_ok) return rc;
-    okw_uptr at = 0;
-    for (const wchar_t* p = L"openkal."; *p; ++p) s.name[at++] = *p;
-    for (const unsigned char byte : random) {
-        s.name[at++] = L"0123456789abcdef"[byte >> 4];
-        s.name[at++] = L"0123456789abcdef"[byte & 15];
-    }
-    s.name[at] = 0;
+    if (const int rc = name_record(s, L"openkal."); rc != kal_ok) return rc;
     void* derived = nullptr;
     if (calls().derive(s.name, &derived) < 0 || derived == nullptr) return kal_err_not_supported;
     s.who = copied(derived);
@@ -1064,23 +1109,9 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
             continue;
         }
         path[n] = 0;
-        okw::io_status_block io{};
-        struct { okw::file_fs_attribute_information info; wchar_t rest[32]; } volume{};
-        const long q = okw::NtQueryVolumeInformationFile(dir, &io, &volume, sizeof volume, okw::fs_attribute_information_class);
-        if (!(okw::ok(q) || q == okw::status_buffer_overflow) || !(volume.info.attributes & okw::fs_persistent_acls))
-            return kal_err_not_supported;    // a volume that records no list holds nobody to one
-        HANDLE top = reopened(dir, kChangeDirectory);
-        if (top == nullptr) {
-            // A directory whose list this program may not change is given where every container has it already.
-            HANDLE look = reopened(dir, READ_CONTROL_);
-            descriptor d;
-            const bool is = look && d.read(look) && admits(d, writable ? kWrite : kRead, s.less);
-            if (look) CloseHandle(look);
-            if (!is) return kal_err_permission;
-            continue;
-        }
-        if (!add(s, writable ? kTreeWrite : kTreeRead, path, n, top)) { CloseHandle(top); return kal_err_no_memory; }
-        names.at[i].entry_at = s.count - 1;
+        const okw_u32 before = s.count;
+        if (const int rc = add_tree(s, dir, path, n, writable); rc != kal_ok) return rc;
+        if (s.count != before) names.at[i].entry_at = before;
     }
     if (const int rc = leave_out_what_is_covered(s, names); rc != kal_ok) return rc;
     for (okw_u32 i = 1; i < s.count; ++i) {
@@ -1188,7 +1219,7 @@ void ended(HANDLE process) {
     const DWORD pid = GetProcessId(process);
     AcquireSRWLockExclusive(&g_lock);
     for (start* s = g_running; s; s = s->next) {
-        if (s->pid != pid) continue;
+        if (s->pid != pid || s->program) continue;
         // The unit's count goes down a moment after its program's end is seen: asked again while every program the
         // unit still lists has ended.
         for (int i = 0; i < 200; ++i) {
@@ -1208,6 +1239,81 @@ void ended(HANDLE process) {
         break;
     }
     ReleaseSRWLockExclusive(&g_lock);
+}
+
+namespace {
+
+void OKW_API the_program_has_ended(void* of, unsigned char) {
+    AcquireSRWLockExclusive(&g_lock);
+    for (start* s = g_running; s; s = s->next) {
+        if (s != of || !s->program) continue;
+        if (s->waits) calls().end_wait(s->waits);
+        finish(s);
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+// With both locks held.
+int hand_to(start& s, HANDLE dir, const wchar_t* path, okw_uptr n, bool writable) {
+    // It has it, by a directory that this one is in.
+    for (okw_u32 i = 0; i < s.count; ++i) {
+        const entry& e = s.entries[i];
+        if (tree(e.kind) && e.covered_n == 0 && (e.kind == kTreeWrite || !writable) && beneath(e.path, e.len, path, n)) return kal_ok;
+    }
+    const okw_u32 before = s.count;
+    if (const int rc = add_tree(s, dir, path, n, writable); rc != kal_ok || s.count == before) return rc;
+    if (!add_above(s, path, n)) return kal_err_no_memory;
+    s.recorded = true;
+    if (!write_record(s, true)) return kal_err_not_supported;
+    for (okw_u32 i = before; i < s.count; ++i)
+        if (const int rc = apply(s.who, s.entries[i], true, s.less); rc != kal_ok) return rc;
+    // What it had within this one it has as before, and more than to read where that was so.
+    for (okw_u32 i = 0; i < before; ++i)
+        if (s.entries[i].kind == kTreeWrite && !writable && beneath(path, n, s.entries[i].path, s.entries[i].len))
+            (void)apply(s.who, s.entries[i], true, s.less);
+    return kal_ok;
+}
+
+}  // namespace
+
+int hand_over(HANDLE process, HANDLE dir, bool writable) {
+    if (!available()) return kal_err_not_supported;
+    sid who{};
+    if (!token_of(process).identifier(kTokenAppContainerSid, who)) return kal_err_not_supported;
+    wchar_t path[okw::kMaxName];
+    const okw_uptr n = okw::final_dos_name(dir, path, okw::kMaxName - 1);
+    if (n == 0 || n >= okw::kMaxName - 1 || !on_a_drive(path, n) || n == kTop) return kal_err_not_supported;   // a drive's top is given to nobody
+    path[n] = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    const int rc = [&] {
+        const one_at_a_time only;
+        for (start* s = g_running; s; s = s->next)
+            if (same(s->who.b, who)) return hand_to(*s, dir, path, n, writable);
+        auto* const s = static_cast<start*>(kal_alloc(sizeof(start), alignof(start)));
+        if (s == nullptr) return static_cast<int>(kal_err_no_memory);
+        *s = start{};
+        s->who = who;
+        s->less = made_less_privileged(process);
+        s->pid = GetProcessId(process);
+        int made = name_record(*s, kLent);
+        // Waited for by a handle that may do so: what the connection keeps may put handles into the program, and no more.
+        s->program = made == kal_ok ? OpenProcess(static_cast<DWORD>(SYNCHRONIZE) | static_cast<DWORD>(PROCESS_QUERY_LIMITED_INFORMATION), FALSE, s->pid) : nullptr;
+        if (made == kal_ok && s->program == nullptr) made = kal_err_permission;
+        if (made == kal_ok) made = hand_to(*s, dir, path, n, writable);
+        if (made != kal_ok || s->count == 0) {
+            take_back(*s);
+            kal_free(s, sizeof(start), alignof(start));
+            return made;
+        }
+        s->next = g_running;
+        g_running = s;
+        // Where it cannot be waited for, it is taken back when this program ends, or by the next start.
+        if (calls().begin_wait && calls().end_wait && !calls().begin_wait(&s->waits, s->program, the_program_has_ended, s, INFINITE, 8 /* WT_EXECUTEONLYONCE */)) s->waits = nullptr;
+        return static_cast<int>(kal_ok);
+    }();
+    ReleaseSRWLockExclusive(&g_lock);
+    return rc;
 }
 
 bool container_of(HANDLE process, wchar_t (&out)[192]) { return container_in(token_of(process).h, out); }

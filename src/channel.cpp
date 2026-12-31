@@ -509,6 +509,11 @@ int okw_channel_compose(kal_conn c, const void* bytes, kal_uintptr len, const ka
         okw_channel_discard(out, false);
         return kal_err_not_supported;
     }
+    // What a confined program is sent is of use to it. Of a directory that came of another confined program nothing is said here:
+    // it is no more than that one may have (clause 7.22, a program that passes a handle on).
+    for (kal_uintptr i = 0; out->into != nullptr && i < count; ++i)
+        if (handles[i].kind == KAL_KIND_DIR && ((words[i] >> kRightsAt) & okw::rights::anothers) == 0)
+            (void)okw::confine::hand_over(out->into, sources[i], ((words[i] >> kRightsAt) & okw::rights::read_only) == 0);
     put_u32(out->bytes, placed);   // and how many copies there are
     put_u32(out->bytes + 4, out->into ? receiver : GetCurrentProcessId());
     for (kal_uintptr i = 0; i < count; ++i) {
@@ -601,8 +606,10 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
         return n == 0 ? kal_ok : why != 0 ? okw::translate_win32(why) : kal_err_permission;
     }
     int rc = kal_ok;
+    const bool of_a_confined = !placed && is_confined(standing_of(sender));
     for (kal_uintptr i = 0; i < n; ++i) {
-        const kal_u32 word = get_u32(head + kHead + i * kEntry);
+        kal_u32 word = get_u32(head + kHead + i * kEntry);
+        if (of_a_confined && (word & kKindMask) == KAL_KIND_DIR) word |= okw::rights::anothers << kRightsAt;
         HANDLE theirs = reinterpret_cast<HANDLE>(get_u64(head + kHead + i * kEntry + 4));
         HANDLE mine = nullptr;
         kal_uintptr h = 0;

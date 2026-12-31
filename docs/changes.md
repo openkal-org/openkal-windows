@@ -19,6 +19,9 @@ Newest first, as the README kept them before it was shortened; the README states
 - What is sent to a program in a container is put into it, from the first message: a sender knows such a receiver from the pair it
   made, the end it gave at a start or in a message, and the connector it accepted. It holds the
   receiver from then on, and so has it also after it gave up its own rights, as a machine's processors do.
+- **A directory a confined program is sent while it runs is of use to it** (`KAL_CONN_PROP_DIRS_CONFINED`, `src/confine.cpp`, `hand_over`): its
+  container is given the directory as at a start, by the rights of the handle, and that is recorded and taken back with the rest; where
+  whoever sends it did not start the program, when that has ended. A directory that came of a confined program is vouched for by nobody.
 - **What a message names is held against who wrote it** (`src/channel.cpp`, `other_end`). A handle is taken out of the program its message
   names, and a program that is not confined can open every program of the person's: a confined one named another, and had its handles
   or the program itself from whoever passed the message on. The system says who wrote at the end that made a pipe; of the other end
