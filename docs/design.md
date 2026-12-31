@@ -88,7 +88,9 @@ where it was not. A share of this machine's own was refused to a confined progra
 container cannot do to a program outside, so the sender puts it in. It has to know the receiver, and knows it from the
 pair it made and gave an end of (at the start, or in a message), from the connector a listener accepted, from whoever
 sent the connection, and otherwise from what was last received on it. A program that was given an end by another than
-its maker, and has sent nothing on it, is not known, and the handle does not arrive. Memory without a name (clause
+its maker, and has sent nothing on it, is not known, and the handle does not arrive. Who wrote a message is not taken
+from the message: the system says it at the end that made the pipe, and at the other end whoever gave that away told it
+(`other_end`), so that a program in a container has nothing taken out of a program it only names. Memory without a name (clause
 7.23) is a file in the maker's temporary directory, which in a container is the start's own.
 
 **What a confined program starts** is in the same container. Started with no grants of its own, it is given its

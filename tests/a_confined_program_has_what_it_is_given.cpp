@@ -1516,11 +1516,17 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
     const int typed = ends("types", KAL_SPAWN_CONFINE, nullptr), free_typed = ends("types", 0, nullptr);
     std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
     expect(typed != 41) << "it types into the console";
+    // By what is on it: some releases of the system answer a held program that its text was taken, and take none.
     const auto still_there = [&] {
         if (!os().open_clipboard(o.window)) return false;
-        const bool is = os().clipboard(13) != nullptr;
+        std::string is;
+        if (HANDLE data = os().clipboard(13))
+            if (const auto* text = static_cast<const wchar_t*>(os().lock(data))) {
+                is = narrow(text);
+                os().unlock(data);
+            }
         os().close_clipboard();
-        return is;
+        return is == "openkal outside";
     };
     // Within a unit of its starter's, as whoever keeps account of what it starts has it.
     const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr);
@@ -1529,9 +1535,10 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
     const bool after_within = still_there();
     const int free = ends("desktop", 0, nullptr);
     std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d\n", held, within, free);
-    expect(held == 100 && within == 100) << "held " << held << ", within a unit " << within;
+    const auto reads = [](int ended) { return ended < 100 || ended > 103 || ((ended - 100) & 1) != 0; };
+    expect(!reads(held) && !reads(within)) << "it reads it: held " << held << ", within a unit " << within;
     // A session with no desktop has no clipboard either.
-    if (free != 100) expect(after_held && after_within) << "what the person had on the clipboard is gone: " << after_held << after_within;
+    if (free != 100) expect(after_held && after_within) << "what the person had on the clipboard is not there any more: " << after_held << after_within;
     kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }};
 

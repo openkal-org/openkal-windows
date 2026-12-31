@@ -18,6 +18,11 @@ Newest first, as the README kept them before it was shortened; the README states
   grant within a writable one is held in place, and a start where the part admits every container is refused.
 - What is sent to a program in a container is put into it, from the first message: a sender knows such a receiver from the pair it
   made, the end it gave at a start or in a message, and the connector it accepted.
+- **What a message names is held against who wrote it** (`src/channel.cpp`, `other_end`). A handle is taken out of the program its message
+  names, and a program that is not confined can open every program of the person's: a confined one named another, and had its handles
+  or the program itself from whoever passed the message on. The system says who wrote at the end that made a pipe; of the other end
+  whoever gives it away tells. The end that made a pipe is given to a confined program while the other one is still this program's,
+  and is `kal_err_not_supported` after that.
 - A program started from within a container with no grants of its own is given its starter's, at the same names.
 - A confined start whose caller states the program's named values has `LOCALAPPDATA`, `TEMP` and `TMP` supplied.
 - A listener of messages at a name in a directory admits the containers this implementation makes; in a container, pipes are made
