@@ -794,6 +794,8 @@ OKW_IMPORT long  OKW_API NtQueryInformationProcess(HANDLE, int, LPVOID, ULONG, U
 // What a program's token says, for the level it runs at (src/channel.cpp).
 OKW_IMPORT long  OKW_API NtOpenProcessToken(HANDLE, DWORD, HANDLE*);
 OKW_IMPORT long  OKW_API NtQueryInformationToken(HANDLE, int, LPVOID, ULONG, ULONG*);
+OKW_IMPORT long  OKW_API NtOpenThreadToken(HANDLE, DWORD, unsigned char, HANDLE*);
+OKW_IMPORT long  OKW_API NtSetInformationThread(HANDLE, int, const void*, ULONG);
 inline constexpr DWORD TOKEN_QUERY_ = 0x0008u;
 inline constexpr int   kTokenIntegrityLevel = 25;
 

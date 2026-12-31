@@ -1420,6 +1420,108 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
     kal_close(kal_handle{ KAL_KIND_LISTENER, listener.h });
 }};
 
+// Says over its input that a handle is to be taken out of a program it names: its starter, or itself where the value names a
+// program and no handle; and then sends one of its own.
+child names{"names", [](std::vector<std::string> a) {
+    kal_conn up{};
+    if (kal_conn_adopt(kal_stdin(), kMessages, &up) != kal_ok) return 1;
+    const auto says = [&](kal_u32 process, kal_u64 value, kal_u32 kind) {
+        unsigned char m[8 + 12 + 4]{ 1 };
+        std::memcpy(m + 4, &process, 4);
+        std::memcpy(m + 8, &kind, 4);
+        std::memcpy(m + 12, &value, 8);
+        std::memcpy(m + 20, "take", 4);
+        return kal_stream_write(kal_stdin(), m, sizeof m) == static_cast<kal_intptr>(sizeof m);
+    };
+    const kal_u32 other = static_cast<kal_u32>(std::stoul(a.at(0))), mine = GetCurrentProcessId();
+    const kal_u64 value = std::stoull(a.at(1));
+    if (!says(other, value, KAL_KIND_FILE) || !says(other, ~0ull, KAL_KIND_STREAM_OWNED) || !says(mine, ~0ull, KAL_KIND_STREAM_OWNED)) return 2;
+    memory own;
+    std::vector<kal_handle> handles;
+    if (!own.make("from the confined program") || !sends(up, "mine", { own.handle() })) return 3;
+    return receives(up, handles) == "read" ? 40 : 4;
+}};
+
+UTest what_it_names{"a_confined_program_names_nobody_else_in_a_message", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    scratch s("names");
+    const std::string given = s.dir("given");
+    expect(os().copy_file(wide(self()).c_str(), wide(given + "\\copy.exe").c_str(), 0) != 0);
+    const kal_dir d = opened(given);
+    // Whichever end of a pair it has: the one that made the pipe, or the one that opened it.
+    for (const bool made_it : { false, true }) {
+        kal_conn one{}, two{};
+        expect(fatal(kal_conn_pair(kMessages, &one, &two) == kal_ok));
+        const kal_conn ours = made_it ? two : one, theirs = made_it ? one : two;
+        HANDLE kept = CreateFileW(wide(self()).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        const std::vector<std::string> command = command_of("names", { std::to_string(GetCurrentProcessId()), std::to_string(reinterpret_cast<std::uintptr_t>(kept)) });
+        std::vector<const char*> words;
+        std::vector<kal_uintptr> lens;
+        for (const auto& w : command) words.push_back(w.c_str()), lens.push_back(w.size());
+        const kal_preopen grant{ d, given.data(), given.size() };
+        const kal_spawn how{ d, d, nullptr, &grant, 1, KAL_SPAWN_CONFINE | KAL_SPAWN_NO_NETWORK };
+        const kal_spawn_streams streams{ kal_stream_of(connection(theirs)), kal_stderr(), kal_stderr() };
+        started t;
+        t.error = kal_process_spawn(&how, "copy.exe", 8, words.data(), lens.data(), words.size(), nullptr, nullptr, 0, &streams, &t.p);
+        expect(fatal(t.error == kal_ok)) << "kal " << t.error;
+        close(theirs);
+        std::vector<kal_handle> handles;
+        for (const char* what : { "a handle of its starter's", "its starter itself", "itself, as a stream" }) {
+            const std::string said = receives(ours, handles);
+            expect(said.starts_with("(kal ") && handles.empty()) << (made_it ? "at the end that made the pipe: " : "at the end that opened it: ") << what << " was taken: " << said;
+        }
+        DWORD flags = 0;
+        expect(GetHandleInformation(kept, &flags) != 0) << "what was named is closed";
+        memory its;
+        const std::string text = receives(ours, handles);
+        expect(taken(text, handles, its) == "from the confined program") << text;
+        sends(ours, "read");
+        expect(finished(t) == 40);
+        close(ours);
+        CloseHandle(kept);
+    }
+}};
+
+// What it can do with the person's console, whose next reader is their shell, and with what is on their desktop.
+child types{"types", [](std::vector<std::string>) {
+    HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (in == INVALID_HANDLE_VALUE) return 50;
+    unsigned short record[10]{ 1 /* KEY_EVENT */, 0, 1, 0, 1, 'X', 0, 'x', 0, 0 };
+    DWORD n = 0;
+    return os().write_input(in, record, 1, &n) && n == 1 ? 41 : 40;
+}};
+child desktop{"desktop", [](std::vector<std::string>) {
+    int could = 0;
+    if (os().open_clipboard(nullptr)) {
+        if (os().clipboard(13 /* CF_UNICODETEXT */)) could |= 1;
+        if (os().empty_clipboard()) could |= 2;
+        os().close_clipboard();
+    }
+    return 100 + could;
+}};
+
+UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] {
+    if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
+    if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");
+    outside_things o;
+    const auto ends = [&](const char* errand, kal_uintptr flags, kal_job* job) {
+        o.offer_on_the_clipboard();
+        return finished(start(command_of(errand, {}), flags ? std::vector<std::string>{ o.given } : std::vector<std::string>{}, {}, o.given, flags, job));
+    };
+    const bool made = GetConsoleCP() == 0 && os().allocate_console() != 0;
+    kal_job unit{};
+    expect(fatal(kal_job_open(&unit) == kal_ok));
+    const int typed = ends("types", KAL_SPAWN_CONFINE, nullptr), free_typed = ends("types", 0, nullptr);
+    std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
+    expect(typed != 41) << "it types into the console";
+    // Within a unit of its starter's, as whoever keeps account of what it starts has it.
+    const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr), within = ends("desktop", KAL_SPAWN_CONFINE, &unit), free = ends("desktop", 0, nullptr);
+    std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d\n", held, within, free);
+    expect(held == 100 && within == 100) << "held " << held << ", within a unit " << within;
+    kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
+}};
+
 UTest what_it_costs{"what_a_confined_start_costs", [] {
     if (!(kal_props(KAL_IFACE_PROCESS) & KAL_PROCESS_PROP_CONFINE)) skip("no container here");
     if (!variable("OKW_VOLUME").empty()) skip("a volume without access lists is mounted");

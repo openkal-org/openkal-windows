@@ -1266,6 +1266,10 @@ int kal_process_spawn(const kal_spawn* how,
         if (device.h == INVALID_HANDLE_VALUE) return okw::translate_win32(GetLastError());
     }
 
+    const kal_uintptr its_streams[3] = { streams ? streams->in.h : 0, streams ? streams->out.h : 0, streams ? streams->err.h : 0 };
+    for (const kal_uintptr end : its_streams)
+        if (end != 0 && !okw_channel_goes_with(reinterpret_cast<void*>(end), confined)) return kal_err_not_supported;
+
     // WHAT IT IS GIVEN, BEFORE IT IS MADE, and taken back by `held' on every way out below but the one that
     // hands the program over.
     okw::confine::held held;
@@ -1397,8 +1401,7 @@ int kal_process_spawn(const kal_spawn* how,
             return rc;
         }
         // It opens no program outside, so what it is sent over a pair's end it was given is put into it (channel.cpp).
-        const kal_uintptr ends[3] = { streams ? streams->in.h : 0, streams ? streams->out.h : 0, streams ? streams->err.h : 0 };
-        for (const kal_uintptr end : ends)
+        for (const kal_uintptr end : its_streams)
             if (end != 0) okw_channel_held_by(reinterpret_cast<void*>(end), static_cast<okw_u32>(info.dwProcessId));
     }
 

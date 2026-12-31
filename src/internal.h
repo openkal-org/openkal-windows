@@ -77,6 +77,7 @@ void okw_net_close_listener(kal_listener l);
 int okw_channel_pair(kal_conn* a, kal_conn* b);
 // `end' is now held by the program `process': a program in a container that was given one end of a pair.
 void okw_channel_held_by(void* end, okw_u32 process);
+bool okw_channel_goes_with(void* end, bool confined);
 int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count);
 int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* len,
                         kal_handle* handles, kal_uintptr slots, kal_uintptr* count);

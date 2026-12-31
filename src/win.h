@@ -324,6 +324,8 @@ __declspec(dllimport) long __stdcall NtWriteFile(void* handle, void* event, void
                            okw_i64* offset, unsigned long* key);
 __declspec(dllimport) long __stdcall NtQueryInformationFile(void* handle, io_status_block* status, void* info,
                                       unsigned long length, int cls);
+__declspec(dllimport) long __stdcall NtFsControlFile(void* handle, void* event, void* apc, void* apc_context, io_status_block* status,
+                               unsigned long what, void* in, unsigned long in_length, void* out, unsigned long out_length);
 __declspec(dllimport) long __stdcall NtQueryVolumeInformationFile(void* handle, io_status_block* status,
                                       void* info, unsigned long length, int cls);
 __declspec(dllimport) long __stdcall NtSetInformationFile(void* handle, io_status_block* status, void* info,
@@ -349,6 +351,7 @@ __declspec(dllimport) unsigned long __stdcall RtlNtStatusToDosError(long status)
 __declspec(dllimport) long __stdcall NtQuerySecurityObject(void* handle, unsigned long about, void* descriptor,
                                       unsigned long length, unsigned long* needed);
 __declspec(dllimport) long __stdcall NtSetSecurityObject(void* handle, unsigned long about, void* descriptor);
+__declspec(dllimport) long __stdcall NtQueryObject(void* handle, int cls, void* info, unsigned long length, unsigned long* needed);
 }
 
 inline bool ok(long status) { return status >= 0; }

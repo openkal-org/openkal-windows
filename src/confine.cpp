@@ -134,18 +134,19 @@ const system_calls& calls() {
 // --- tokens ------------------------------------------------------------------
 constexpr int kTokenUser = 1, kTokenIsAppContainer = 29, kTokenAppContainerSid = 31;
 
+// The identifier a class of a token answers (TokenUser, TokenAppContainerSid): a pointer first, then the SID.
+bool identifier_in(HANDLE token, int cls, sid& out) {
+    struct { void* at; DWORD attributes; alignas(8) unsigned char room[96]; } q{};
+    ULONG got = 0;
+    if (!token || NtQueryInformationToken(token, cls, &q, sizeof q, &got) < 0 || q.at == nullptr) return false;
+    out = copied(q.at);
+    return out.b[1] != 0;
+}
 struct token_of {
     HANDLE h = nullptr;
     explicit token_of(HANDLE process) { if (NtOpenProcessToken(process, TOKEN_QUERY_, &h) < 0) h = nullptr; }
     ~token_of() { if (h) CloseHandle(h); }
-    // The identifier a class of this token answers (TokenUser, TokenAppContainerSid): a pointer first, then the SID.
-    bool identifier(int cls, sid& out) const {
-        struct { void* at; DWORD attributes; alignas(8) unsigned char room[96]; } q{};
-        ULONG got = 0;
-        if (!h || NtQueryInformationToken(h, cls, &q, sizeof q, &got) < 0 || q.at == nullptr) return false;
-        out = copied(q.at);
-        return out.b[1] != 0;
-    }
+    bool identifier(int cls, sid& out) const { return identifier_in(h, cls, out); }
 };
 
 // Whether the program is a less privileged container's, as its token says it.
@@ -1209,10 +1210,10 @@ void ended(HANDLE process) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-bool container_of(HANDLE process, wchar_t (&out)[192]) {
+bool container_of(HANDLE process, wchar_t (&out)[192]) { return container_in(token_of(process).h, out); }
+bool container_in(HANDLE token, wchar_t (&out)[192]) {
     sid who{};
-    const token_of token(process);
-    if (!token.identifier(kTokenAppContainerSid, who)) return false;
+    if (!identifier_in(token, kTokenAppContainerSid, who)) return false;
     okw_uptr at = 0;
     const auto put = [&](kal_u64 v) {
         wchar_t digits[24];

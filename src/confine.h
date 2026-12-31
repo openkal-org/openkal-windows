@@ -56,6 +56,8 @@ void ended(HANDLE process);
 
 // The name of the container `process' is in, as its identifier is written ("S-1-15-2-..."); false where it is in none.
 bool container_of(HANDLE process, wchar_t (&sid)[192]);
+// The same of whoever a token is of.
+bool container_in(HANDLE token, wchar_t (&sid)[192]);
 
 // The access list a rendezvous pipe is made with, so that a program this user holds in a container reaches it
 // (openkal 0.27.4, clause 7.28: a connection at a name in a directory it was given). Null attributes where this
