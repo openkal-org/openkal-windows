@@ -1,5 +1,6 @@
 #include "win.h"
 #include "internal.h"
+#include "interface.h"
 #include "confine.h"
 
 // What this implementation says about itself before it is used. Both answers are

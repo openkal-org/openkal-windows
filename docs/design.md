@@ -95,6 +95,12 @@ to two programs, the second is therefore the confined one's: the first, which ma
 other has gone. Memory without a name (clause
 7.23) is a file in the maker's temporary directory, which in a container is the start's own.
 
+A handle of a directory is not enough in a container: the system asks at each name beneath it whether the container may
+reach that. A directory put into a confined program is therefore given to its container as at a start (`hand_over` in
+`src/confine.cpp`), by the rights the handle has. It is taken back with what the start gave; where the sender did not start
+the program, by a wait for that program's end, or by the next confined start. The top of a drive is given to nobody, and of
+a directory that a confined program sent on nothing more is said than that program had.
+
 **What a confined program starts** is in the same container. Started with no grants of its own, it is given its
 starter's, at the same names and with the same rights: the volumes it would otherwise be given are ones it cannot open.
 
