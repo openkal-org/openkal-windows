@@ -32,7 +32,7 @@ inline okw_uptr conn_word(okw_uptr h) { return h & ~kMessageConn; }
 bool granted_to_this(kal_preopen* out, kal_uintptr cap, kal_uintptr* n);
 
 // The most directories one start gives, and the most a program takes over (process.cpp, fs.cpp).
-inline constexpr kal_uintptr kMaxGrants = 64;
+inline constexpr kal_uintptr kMaxGrants = 128;
 
 // event.cpp: a source released cancels what is submitted upon it, in every queue. `h' is the system's handle of a
 // stream, a file, a connection or a listener; for a program and a directory `word' is the caller's.

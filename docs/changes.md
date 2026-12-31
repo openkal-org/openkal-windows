@@ -26,6 +26,9 @@ Newest first, as the README kept them before it was shortened; the README states
 **A directory that may only be read takes no place in the table of what is kept of a tree** (`src/rights.cpp`). The table has 64, for
 a record and for a tree that does not change; the 65th directory of a start that is only read was refused, or came without its rights.
 
+**A start gives 128 directories at most** (`kal_process_limits`), where it was 64: this system shows a directory at no other name than its
+own, so whoever makes an environment gives one that lies elsewhere at both of its names.
+
 ## What 0.24.13 mends
 
 **A connection that was just accepted is received from while another context sends upon it** (`src/event.cpp`). The receive was
