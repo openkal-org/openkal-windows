@@ -97,6 +97,14 @@ struct calls_t {
     int (OKW_API* resolve)(const char*, const char*, const void*, void**) = call<decltype(resolve)>(L"ws2_32.dll", "getaddrinfo");
 };
 const calls_t& os() { static const calls_t c; return c; }
+// The desktop's own services look at it whenever it changes, and one program has it at a time.
+bool open_the_clipboard(HANDLE window) {
+    for (int i = 0; i < 40; ++i) {
+        if (os().open_clipboard(window)) return true;
+        Sleep(25);
+    }
+    return false;
+}
 
 std::wstring wide(std::string_view s) {
     std::wstring w(s.size() + 1, L'\0');
@@ -782,7 +790,7 @@ struct outside_things {
         os().close_socket(listener);
     }
     void offer_on_the_clipboard() const {
-        if (!os().open_clipboard(window)) return;
+        if (!open_the_clipboard(window)) return;
         os().empty_clipboard();
         static constexpr wchar_t text[] = L"openkal outside";
         if (HANDLE h = os().global(2, sizeof text)) {
@@ -1493,13 +1501,14 @@ child types{"types", [](std::vector<std::string>) {
 }};
 child desktop{"desktop", [](std::vector<std::string>) {
     int could = 0;
-    if (os().open_clipboard(nullptr)) {
+    if (open_the_clipboard(nullptr)) {
         if (os().clipboard(13 /* CF_UNICODETEXT */)) could |= 1;
-        // The first of these answers that it did it, whatever came of it.
-        os().empty_clipboard();
-        if (HANDLE mine = os().global(2, 4); mine && os().set_clipboard(13, mine) != nullptr) could |= 2;
+        // What these two answer is no sign of what came of it: that is on the clipboard afterwards.
+        if (os().empty_clipboard()) could |= 4;
+        if (HANDLE mine = os().global(2 | 0x40 /* GMEM_ZEROINIT */, 4); mine && os().set_clipboard(13, mine) != nullptr) could |= 2;
         os().close_clipboard();
     }
+    else could = 8;
     return 100 + could;
 }};
 
@@ -1517,28 +1526,30 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
     std::printf("into the console: held %d, held to nothing %d%s\n", typed, free_typed, made ? ", a console made here" : "");
     expect(typed != 41) << "it types into the console";
     // By what is on it: some releases of the system answer a held program that its text was taken, and take none.
-    const auto still_there = [&] {
-        if (!os().open_clipboard(o.window)) return false;
-        std::string is;
+    const auto afterwards = [&]() -> std::string {
+        if (!open_the_clipboard(o.window)) return "does not open";
+        std::string is = "nothing";
         if (HANDLE data = os().clipboard(13))
             if (const auto* text = static_cast<const wchar_t*>(os().lock(data))) {
                 is = narrow(text);
                 os().unlock(data);
             }
         os().close_clipboard();
-        return is == "openkal outside";
+        return is;
     };
     // Within a unit of its starter's, as whoever keeps account of what it starts has it.
     const int held = ends("desktop", KAL_SPAWN_CONFINE, nullptr);
-    const bool after_held = still_there();
+    const auto after_held = afterwards();
     const int within = ends("desktop", KAL_SPAWN_CONFINE, &unit);
-    const bool after_within = still_there();
+    const auto after_within = afterwards();
     const int free = ends("desktop", 0, nullptr);
-    std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d\n", held, within, free);
-    const auto reads = [](int ended) { return ended < 100 || ended > 103 || ((ended - 100) & 1) != 0; };
+    std::printf("the clipboard: held %d, held within a unit %d, held to nothing %d (1 read, 2 wrote, 4 emptied, 8 did not open it)\n", held, within, free);
+    std::printf("on it afterwards: \"%s\", \"%s\", \"%s\"\n", after_held.c_str(), after_within.c_str(), afterwards().c_str());
+    const auto reads = [](int ended) { return ended < 100 || ended > 108 || ((ended - 100) & 1) != 0; };
     expect(!reads(held) && !reads(within)) << "it reads it: held " << held << ", within a unit " << within;
     // A session with no desktop has no clipboard either.
-    if (free != 100) expect(after_held && after_within) << "what the person had on the clipboard is not there any more: " << after_held << after_within;
+    constexpr std::string_view person = "openkal outside";
+    if (free != 108) expect(after_held == person && after_within == person) << "what the person had on the clipboard is not there any more: " << after_held << ", within a unit " << after_within;
     kal_close(kal_handle{ KAL_KIND_JOB, unit.h });
 }};
 
