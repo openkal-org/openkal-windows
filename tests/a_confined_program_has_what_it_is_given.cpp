@@ -47,6 +47,7 @@ struct calls_t {
     BOOL (OKW_API* write_input)(HANDLE, const void*, DWORD, DWORD*) = call<decltype(write_input)>(L"kernel32.dll", "WriteConsoleInputW");
     BOOL (OKW_API* peek_input)(HANDLE, void*, DWORD, DWORD*) = call<decltype(peek_input)>(L"kernel32.dll", "PeekConsoleInputW");
     BOOL (OKW_API* flush_input)(HANDLE) = call<decltype(flush_input)>(L"kernel32.dll", "FlushConsoleInputBuffer");
+    BOOL (OKW_API* pipe_state)(HANDLE, DWORD*, DWORD*, DWORD*, DWORD*, LPWSTR, DWORD) = call<decltype(pipe_state)>(L"kernel32.dll", "GetNamedPipeHandleStateW");
     BOOL (OKW_API* text_of)(HANDLE, const void*, DWORD, void*, void*) = call<decltype(text_of)>(L"kernel32.dll", "WriteFile");
 
     DWORD (OKW_API* named_security)(LPCWSTR, int, DWORD, void**, void**, void**, void**, void**) =
@@ -157,15 +158,24 @@ std::string read_text(const std::string& path) {
 bool make_directory(const std::string& path) { return os().make_directory(wide(path).c_str(), nullptr) != 0; }
 
 // Whether this program can be one more listener at the pipe a name in a directory stands for: whoever reaches that name next would
-// have this one at the other end. By making one, and by the right it takes.
-bool listens_as_well(const std::string& at) {
+// have this one at the other end. By making one, and by the right it takes. What a program in a container makes may be a pipe of its
+// container's by the same name, which nobody outside reaches: that one is the only one of its name.
+std::string listens_as_well(const std::string& at) {
     const std::wstring pipe = L"\\\\.\\pipe\\openkal-rendezvous-" + wide(read_text(at));
     HANDLE h = CreateNamedPipeW(pipe.c_str(), 0x40000003u /* both ways, FILE_FLAG_OVERLAPPED */, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
                                 PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(pipe.c_str(), 0x00100004u /* FILE_CREATE_PIPE_INSTANCE | SYNCHRONIZE */, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD all = 0;
+        const BOOL told = os().pipe_state(h, nullptr, &all, nullptr, nullptr, nullptr, 0);
+        CloseHandle(h);
+        if (!told || all > 1) return "yes, one of " + std::to_string(all);
+        return "no, it makes one of its own";
+    }
+    const DWORD why = GetLastError();
+    h = CreateFileW(pipe.c_str(), 0x00100004u /* FILE_CREATE_PIPE_INSTANCE | SYNCHRONIZE */, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "no (" + std::to_string(why) + ", " + std::to_string(GetLastError()) + ")";
     CloseHandle(h);
-    return true;
+    return "yes, by its right (" + std::to_string(why) + ")";
 }
 
 // One command of this system's, run to its end within a bound: its exit status and the first of what it said.
@@ -1398,7 +1408,7 @@ UTest what_is_handed_across{"memory_and_connections_are_handed_across_the_bounda
         kal_conn accepted{};
         if (const std::string told = receives(control, handles); told != "reached") return;
         if (const int e = kal_conn_accept(listener, &accepted); e != kal_ok) { heard = "not accepted: " + std::to_string(e); return; }
-        expect(listens_as_well(given + "\\" + leaf)) << "nobody can, and the case shows nothing";
+        expect(listens_as_well(given + "\\" + leaf).starts_with("yes")) << "nobody can, and the case shows nothing";
         if (fifth.make("over a listener") && sends(accepted, "fifth", { fifth.handle() })) receives(accepted, handles);
         close(accepted);
         close(near);
