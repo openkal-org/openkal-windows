@@ -25,7 +25,7 @@ By default it borrows the program's runtime; with the feature `standalone` it is
 | who may use a file goes to the one that replaces it | its owner and access list, on a volume that records them |
 | a directory's names watched | yes; a file written in place is not told |
 | a file that is held told from one that may not be used | `kal_err_again`, `kal_err_permission` |
-| confinement to the granted directories, off every other program | an AppContainer; refused while a volume without access lists is mounted |
+| confinement to the granted directories, off every other program | an AppContainer, on a desktop of its own; refused while a volume without access lists is mounted |
 | a network of a program's own | the container's, with confinement: its own loopback and nothing else |
 | no network at all, the loopback included | a less privileged container, with confinement |
 | grants found at names of the program's own | not offered |

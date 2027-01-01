@@ -15,6 +15,16 @@ bound is over (`src/without_waiting.cpp`); what it had done by then is returned.
 - **One context at a time takes a message of a connection**: of several that received upon one, a message could be read by the
   size of the one before it.
 - A listener does not wait (`FIONBIO`); `kal_conn_accept` waits for the report.
+- **One context's cancel ends no other's read of a stream socket** (`src/endpoint.h`). This system ends them all, and a
+  blocking read, a bounded or a queued one that nobody asked to end is issued again.
+- **Of several contexts that accept at one message listener, each has its own connector** (`src/channel.cpp`). Two were given
+  the same connection, or one of them an instance that nobody had connected to, by `kal_conn_accept` alone or beside a
+  queued accept.
+
+**A confined program is on a window station and a desktop of its own** (`src/confine.cpp`). It showed its windows on the
+person's desktop and found theirs by a title; its windows, their titles and messages, its hooks and its clipboard are now
+apart from the person's, and a box it shows is seen by nobody. A program that names the person's desktop for one it starts
+still reaches it; the [design notes](design.md#a-program-held-in-a-container) say what holds it there.
 
 ## What 0.24.14 adds (openkal 0.27.8)
 

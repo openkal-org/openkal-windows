@@ -101,6 +101,35 @@ reach that. A directory put into a confined program is therefore given to its co
 the program, by a wait for that program's end, or by the next confined start. The top of a drive is given to nobody, and of
 a directory that a confined program sent on nothing more is said than that program had.
 
+**Its window station and desktop** (0.24.15). A container refuses no window: a confined program showed its windows on the
+person's desktop and found theirs there by a title. Each start is given a desktop of its own, and it is not in the
+station the person is at.
+
+| | the station | the desktop |
+|---|---|---|
+| which | the one this system names after the logon session; any program may make that one, and an administrator alone may name another | named as the start |
+| how many | one for all confined starts of a logon session | one for each start, for every program of its unit |
+| its list admits | the user, the system, and the capability every container of this implementation holds, with what the system gives a container on `WinSta0` | the user, the system and the start's identifier |
+| it goes | with its last handle and program | with the start's unit |
+
+`lpDesktop` names the two for the program, and what it starts is there with it. Windows, their titles and messages,
+hooks, global atoms and the clipboard are those of a station or a desktop, so each is apart from the person's; a
+confined program is refused the clipboard besides. Nothing is recorded, since nothing here outlasts the programs. The
+desktop is made by the station's handle (`NtUserCreateDesktopEx`): `CreateDesktopW` makes one in the calling
+program's own station, which would have to be changed for the moment, for every context of it. A system that makes no
+desktop refuses the start, so does a starter whose own unit is held off making one.
+
+**It is no boundary against a program that asks for the person's desktop.** The system's own lists of `WinSta0` and of
+its `Default` admit every container. A confined program that names `WinSta0\Default`, or `Default`, as the desktop of
+one it starts has it started there: it shows windows on the person's desktop and finds one of theirs by a title it
+knows, as every confined program did before. An entry that denies this implementation's capability, or the start's
+identifier, changes nothing; taking out the system's entry would take the desktop from every program of the person's
+that runs in a container; and a program at an integrity below low loads no `user32.dll` (all measured, Windows Server
+2025). The limits of its unit and its container hold it there.
+
+**Nobody sees a confined program's windows.** A box that waits for a person waits until the unit is ended. The
+interface has no word for a confined program that is to be seen.
+
 **What a confined program starts** is in the same container. Started with no grants of its own, it is given its
 starter's, at the same names and with the same rights: the volumes it would otherwise be given are ones it cannot open.
 
@@ -111,12 +140,11 @@ where the values leave it out, every start has the starter's.
 
 **Programs outside.** A confined program listed two programs, itself and the system's idle one, opened none outside,
 and was refused by every service tried that starts a program for whoever asks: the task scheduler, WMI from `wmic`,
-PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop:
-it reads nothing from the clipboard and puts nothing there, a message to a window outside is refused, a window outside yields neither its title nor
-its program, and an enumeration of windows gives none of another's. **A window is still found by its class or title**
-when both are known or guessed, **and Windows 11 lets it empty the clipboard**: what was there is gone, and it does not
-learn what that was. A window station of its own would hold that, and no window of a confined program would be seen. It puts no box on the person's desktop for a program that fails to start in it: the
-mode that fails such errors is set upon it before it runs.
+PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop as
+well: nothing of a window outside its unit is read or sent to, and the clipboard is neither read nor written. Those
+limits hold a program that went to the person's desktop (above); alone they left a window to be found by its class or
+title, and on Windows 11 the clipboard to be emptied. It puts no box on the person's desktop for a program that fails
+to start in it: the mode that fails such errors is set upon it before it runs.
 
 **Names.** In a container a pipe has a name only among its container's (`\\.\pipe\LOCAL\`), which is where the
 implementation makes its own. A listener of messages at a name in a directory admits the containers this
@@ -142,6 +170,7 @@ The layer above tells a person these.
 | `node` fails (`EPERM: lstat 'C:\'`) | where the starter is no administrator: the drive's top and the directory of the profiles cannot be opened to the way through |
 | `nul` cannot be opened by name (`>nul`) | on Windows Server, where the starter is no administrator |
 | a file is not read | it was moved into a grant while the program ran |
+| nothing it shows is seen | always: it has a desktop of its own |
 | settings and caches are the program's own, and go with it | `%TEMP%` and `%LOCALAPPDATA%` are the profile's; `HKEY_CURRENT_USER` is not written |
 
 A junction or a symbolic link within what a program is given is followed where it leads to something else it is given,
@@ -287,6 +316,11 @@ transfer that was done by the time it was cancelled says so, and what it took is
 
 A call upon a synchronous handle makes every other call upon it wait behind it, an enquiry among them. So `kal_stream_read`
 and `kal_stream_write` say that they wait there, and whoever has a bound asks the handle nothing until none does.
+
+**One cancel takes the other reads of a stream socket with it.** This system ends every read that waits on a socket when
+one of them is cancelled (Windows Server 2025, 300 of 300; of a datagram socket, a pipe or a write beside it, none). What
+was ended so took nothing, and one that nobody asked to end is issued again: a blocking read, a bounded one within the
+rest of its bound, and one a queue submitted (`src/endpoint.h`).
 
 **What is not held.**
 
