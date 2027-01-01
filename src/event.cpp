@@ -104,6 +104,8 @@ struct op {
     bool          message;        // upon a message pipe
     okw_outgoing  out;            // the message a send writes
     bool          sent;           // and the pipe has
+    void*         into;           // a stream's read: its buffer, and how much of it
+    DWORD         want;
     SOCKET        accepted;       // the socket an accept fills
     HANDLE        wait;           // an end's wait packet
     unsigned long long seq;       // an end's, as its packet carries it
@@ -171,6 +173,8 @@ op* make_op(op_kind kind, kal_u64 tag, HANDLE h, kal_uintptr word) {
     o->h = h;
     o->word = word;
     o->msg = nullptr;
+    o->into = nullptr;
+    o->want = 0;
     o->message = false;
     o->out = {};
     o->sent = false;
@@ -335,6 +339,13 @@ void arrived(queue* q, op* o) {
         return;
     }
     const kal_uintptr bytes = static_cast<kal_uintptr>(o->ov.InternalHigh);
+    // A read that another context's cancel ended waits on (endpoint.h).
+    if (status == kStatusCancelled && bytes == 0 && !o->cancelled && !o->released && !o->detached && o->into != nullptr
+        && okw::read_was_ended_by_another(o->h, ERROR_OPERATION_ABORTED)) {
+        o->ov = OVERLAPPED{};
+        DWORD moved = 0;
+        if (ReadFile(o->h, o->into, o->want, &moved, &o->ov) || GetLastError() == ERROR_IO_PENDING) return;
+    }
     kal_intptr result = transferred(*o, status, bytes);
     kal_uintptr word = 0, count = 0;
     if (o->kind == op_kind::accept && result >= 0 && o->released) result = -kal_err_closed;   // what it took goes with the listener
@@ -493,6 +504,7 @@ int submit_transfer(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, void
     op* o = make_op(kind, tag, h, word);
     if (!o) return kal_err_no_memory;
     o->msg = msg;
+    if (reads(kind)) o->into = buf, o->want = want;
     if (const int e = place(q, o); e != kal_ok) return e;
     const int e = issue(q, o, buf, want);
     ReleaseSRWLockExclusive(&q->lock);

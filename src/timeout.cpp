@@ -106,17 +106,22 @@ long long room_of(HANDLE h) {
 kal_intptr within(HANDLE h, void* buf, DWORD want, bool write, kal_u64 until) {
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (ev == nullptr) return -okw::translate_win32(GetLastError());
-    OVERLAPPED ov{};
-    // The event's lowest bit is set: a queue's port is not sent this transfer's completion (stream.cpp).
-    ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
     DWORD moved = 0, err = 0;
-    bool expired = false;
-    const BOOL at_once = write ? WriteFile(h, buf, want, &moved, &ov) : ReadFile(h, buf, want, &moved, &ov);
-    bool ok = at_once != 0;
-    if (!ok) {
-        err = GetLastError();
-        if (err == ERROR_IO_PENDING) ok = okw::settle(h, &ov, ev, until, &moved, &err, &expired);
-    }
+    bool expired = false, ok = false, again = false;
+    do {
+        OVERLAPPED ov{};
+        // The event's lowest bit is set: a queue's port is not sent this transfer's completion (stream.cpp).
+        ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
+        moved = 0;
+        ok = (write ? WriteFile(h, buf, want, &moved, &ov) : ReadFile(h, buf, want, &moved, &ov)) != 0;
+        if (!ok) {
+            err = GetLastError();
+            if (err == ERROR_IO_PENDING) ok = okw::settle(h, &ov, ev, until, &moved, &err, &expired);
+        }
+        // A read that another context's cancel ended waits on, within the same bound (endpoint.h).
+        again = !ok && !expired && !write && moved == 0 && okw::read_was_ended_by_another(h, err);
+        if (again && okw::over(until)) { again = false; expired = true; }
+    } while (again);
     CloseHandle(ev);
     if (ok) return static_cast<kal_intptr>(moved);
     if (expired) return -kal_err_again;

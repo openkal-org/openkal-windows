@@ -237,6 +237,13 @@ inline bool is_socket_handle(void* h) {
 void note_read_ended(SOCKET s, bool ended);
 bool read_ended(SOCKET s);
 
+// ONE CONTEXT'S CANCEL OF ITS READ ENDS EVERY OTHER READ OF THE SAME STREAM SOCKET (0.24.15; measured, Windows Server
+// 2025: in each of 300 trials, and of a datagram socket, a pipe or a write beside it in none). A read that was ended
+// so took nothing: one that nobody asked to end, by ending the direction or by cancelling it, is issued again.
+inline bool read_was_ended_by_another(void* h, DWORD err) {
+    return err == ERROR_OPERATION_ABORTED && is_socket_handle(h) && !read_ended(reinterpret_cast<SOCKET>(h));
+}
+
 // ── addresses ───────────────────────────────────────────────────────────────
 
 // The port is carried in host order by kal_endpoint and in network order by the

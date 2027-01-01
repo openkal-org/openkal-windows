@@ -76,7 +76,11 @@ std::string one_of_four_has_the_byte(const ends& e) {
     for (const auto n : got) had += n == 1, expired += n == -kal_err_again;
     if (!wrote) return "nothing was written";
     if (!bounded) return "a reader was asleep long after its bound";
-    if (had != 1 || expired != 3) return std::to_string(had) + " had the byte, " + std::to_string(expired) + " expired";
+    if (had != 1 || expired != 3) {
+        std::string each;
+        for (const auto n : got) each += " " + std::to_string(n);
+        return std::to_string(had) + " had the byte, " + std::to_string(expired) + " expired:" + each;
+    }
     return {};
 }
 
@@ -137,6 +141,44 @@ UTest so_it_is_of_a_connection{"so_it_is_of_a_connection", [] {
     expect(eq(one_of_four_has_the_byte(reading.e), std::string{}));
     expect(eq(writers_return(writing.e), std::string{}));
     expect(eq(everything_arrives(whole.e), std::string{}));
+}};
+
+// This system ends every read of a stream socket when one of them is cancelled, as an expired bound or a queue's
+// cancel does (0.24.15): those that nobody asked to end wait on, and have what comes.
+UTest an_expiry_ends_no_others_wait{"an_expiry_ends_no_others_wait", [] {
+    const a_socket s;
+    expect(fatal(s.e.made));
+    kal_event queue{};
+    expect(fatal(eq(kal_event_open(&queue), kal_ok)));
+    for (int round = 0; round < 20; ++round) {
+        std::atomic<int> done{ 0 };
+        kal_intptr blocking = -1, longer = -1;
+        char had[4]{};
+        kal_completion of_queue{};
+        of_queue.size = sizeof of_queue;
+        std::thread waits{ [&] { blocking = kal_stream_read(s.e.read, &had[0], 1); ++done; } };
+        std::thread bounded{ [&] { longer = kal_timeout_read(s.e.read, &had[1], 1, 5000 * ms); ++done; } };
+        const bool queued = kal_event_read(queue, s.e.read, &had[2], 1, 9) == kal_ok;
+        std::this_thread::sleep_for(10ms);
+        char b = 0;
+        const kal_intptr expired = kal_timeout_read(s.e.read, &b, 1, 20 * ms);
+        std::this_thread::sleep_for(20ms);
+        const int early = done.load();
+        const kal_intptr of_the_queue_early = kal_event_wait(queue, &of_queue, 1, 0);
+        // A byte for each of the three.
+        const bool wrote = kal_stream_write(s.e.write, "abc", 3) == 3;
+        const bool all = done_within(done, 2, 3000ms);
+        const kal_intptr completed = queued && of_the_queue_early == 0 ? kal_event_wait(queue, &of_queue, 1, 3000 * ms) : 0;
+        while (done.load() < 2) { kal_stream_write(s.e.write, "zzz", 3); std::this_thread::sleep_for(10ms); }
+        waits.join();
+        bounded.join();
+        const bool as_it_is = queued && expired == -kal_err_again && early == 0 && of_the_queue_early == 0 && wrote && all
+                           && blocking == 1 && longer == 1 && completed == 1 && of_queue.result == 1;
+        expect(fatal(as_it_is)) << "round " << round << ": queued " << queued << ", the short one " << expired
+            << ", ended with it " << early << " and of the queue " << of_the_queue_early << ", then the blocking read "
+            << blocking << ", the bounded " << longer << ", the queue " << completed << " (" << of_queue.result << ")";
+    }
+    kal_close(kal_handle{ KAL_KIND_EVENT, queue.h });
 }};
 
 UTest of_several_that_accept_one_has_the_connection{"of_several_that_accept_one_has_the_connection", [] {
