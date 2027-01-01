@@ -54,3 +54,8 @@ int kal_timeout_conn_open(kal_uintptr shape, const struct kal_place* at, kal_u64
 #define KAL_FS_PROP_DURABLE_NAMES ((kal_uintptr)1u << 24)
 extern "C" int kal_fs_flush_dir(struct kal_dir);
 #endif
+
+#if !defined(KAL_TASK_PROP_INTERRUPT)   // 0.27.12
+#define KAL_TASK_PROP_INTERRUPT ((kal_uintptr)1u << 5)
+extern "C" int kal_task_interrupt(kal_uintptr task, void (*fn)(void*), void* arg);
+#endif

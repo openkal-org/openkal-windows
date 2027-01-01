@@ -2,6 +2,12 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.16 adds (openkal 0.27.12, entry 90)
+
+**A function runs in another context** (`kal_task_interrupt`, `KAL_TASK_PROP_INTERRUPT`), from Windows 11 and Windows Server 2022 on: a special
+user-mode asynchronous procedure call (`QueueUserAPC2`), which a thread that computes takes at once. An earlier Windows does not claim the
+property and answers `kal_err_not_supported`; to stop a thread there and write its registers would stop one that holds the loader's lock as well.
+
 ## What 0.24.15 mends (openkal 0.27.9, clause 6.6)
 
 **Of several contexts that wait for one thing, each with a bound returns by it.** `kal_timeout_read`, `_write`, `_accept` and
