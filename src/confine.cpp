@@ -875,6 +875,9 @@ constexpr DWORD kStationOfAContainer = 0x00020327u;   // what this system gives 
 constexpr DWORD kStationAll          = 0x000F037Fu;
 constexpr DWORD kDesktopOfItsOwn     = 0x000201FFu;   // every right of a desktop's, and to read its list
 constexpr DWORD kDesktopAll          = 0x000F01FFu;
+// What the starter holds it by, and asks no less: a desktop is not made for a handle that may not create a window on it
+// (measured, Windows Server 2025: ERROR_NOT_ENOUGH_MEMORY).
+constexpr DWORD kDesktopHeld         = 0x00000003u;   // DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW
 
 struct window_calls {
     HANDLE (OKW_API* create_station)(LPCWSTR, DWORD, DWORD, SECURITY_ATTRIBUTES*);
@@ -945,7 +948,7 @@ int give_a_desktop(start& s) {
     attributes.object_name = &name;
     attributes.attributes = 0x40u;   // OBJ_CASE_INSENSITIVE
     attributes.security_descriptor = sd;
-    s.desktop = w.create_desktop(&attributes, nullptr, nullptr, 0, 0x0001u /* DESKTOP_READOBJECTS */, 0);
+    s.desktop = w.create_desktop(&attributes, nullptr, nullptr, 0, kDesktopHeld, 0);
     if (!s.desktop) return kal_err_not_supported;
 
     okw_uptr at = 0;
