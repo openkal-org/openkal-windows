@@ -54,6 +54,8 @@ struct calls_t {
         call<decltype(object_information)>(L"user32.dll", "GetUserObjectInformationW");
     HANDLE (OKW_API* open_station)(LPCWSTR, BOOL, DWORD) = call<decltype(open_station)>(L"user32.dll", "OpenWindowStationW");
     BOOL (OKW_API* close_station)(HANDLE) = call<decltype(close_station)>(L"user32.dll", "CloseWindowStation");
+    HANDLE (OKW_API* open_desktop)(LPCWSTR, DWORD, BOOL, DWORD) = call<decltype(open_desktop)>(L"user32.dll", "OpenDesktopW");
+    BOOL (OKW_API* close_desktop)(HANDLE) = call<decltype(close_desktop)>(L"user32.dll", "CloseDesktop");
     BOOL (OKW_API* enum_desktops)(HANDLE, BOOL (OKW_API*)(LPWSTR, long long), long long) =
         call<decltype(enum_desktops)>(L"user32.dll", "EnumDesktopsW");
     BOOL (OKW_API* open_clipboard)(HANDLE) = call<decltype(open_clipboard)>(L"user32.dll", "OpenClipboard");
@@ -97,16 +99,25 @@ std::string name_of(HANDLE object) {
 // "<station>\<desktop>" of the calling program.
 std::string where_this_is() { return name_of(os().station_of_this()) + "\\" + name_of(os().desktop_of(os().thread_id())); }
 
-std::set<std::string> desktops_of(const std::string& station) {
-    std::set<std::string> out;
+// Whether the station has a desktop of that name. In the station this program is at it is asked for by its name: a
+// service's own does not let even its service list its desktops (measured). In another it is looked for in the list,
+// and where there is no list the question has no answer.
+enum class there { yes, no, unknown };
+there desktop_in(const std::string& station, const std::string& desktop) {
+    if (station == name_of(os().station_of_this())) {
+        const HANDLE d = os().open_desktop(wide(desktop).c_str(), 0, FALSE, 0x0001u /* DESKTOP_READOBJECTS */);
+        if (d) return os().close_desktop(d), there::yes;
+        return GetLastError() == 2 /* ERROR_FILE_NOT_FOUND */ ? there::no : there::yes;
+    }
     const HANDLE s = os().open_station(wide(station).c_str(), FALSE, 0x0001u /* WINSTA_ENUMDESKTOPS */);
-    if (!s) return { "(the station cannot be opened)" };
-    os().enum_desktops(s, [](LPWSTR name, long long into) -> BOOL {
+    if (!s) return there::unknown;
+    std::set<std::string> all;
+    const BOOL listed = os().enum_desktops(s, [](LPWSTR name, long long into) -> BOOL {
         reinterpret_cast<std::set<std::string>*>(into)->insert(narrow(name));
         return 1;
-    }, reinterpret_cast<long long>(&out));
+    }, reinterpret_cast<long long>(&all));
     os().close_station(s);
-    return out;
+    return all.contains(desktop) ? there::yes : listed || all.empty() ? there::no : there::unknown;
 }
 std::string station_part(const std::string& place) { return place.substr(0, place.find('\\')); }
 std::string desktop_part(const std::string& place) { return place.substr(place.find('\\') + 1); }
@@ -277,8 +288,7 @@ child looks{"looks", [](std::vector<std::string> a) {
     const HANDLE hook = os().hook(3 /* WH_GETMESSAGE */, passes_on, GetModuleHandleW(nullptr), thread);
     yes("hooks its thread", hook != nullptr);
     if (hook) os().unhook(hook);
-    const std::string clipboard = on_the_clipboard(nullptr);
-    yes("reads the clipboard", clipboard == "of the person's");
+    say("clipboard = " + on_the_clipboard(nullptr));
     offer_on_the_clipboard(nullptr, L"of the program's");
     const HANDLE own = os().window(0, L"STATIC", L"openkal of the program's", 0x80000000u /* WS_POPUP */, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
     yes("shows a window", own != nullptr);
@@ -365,11 +375,14 @@ UTest what_it_shows{"what_a_confined_program_shows_is_apart_from_the_persons", [
             expect(a["place"] != before && desktop_part(a["place"]) != desktop_part(before)) << r.what << ": it is on " << a["place"];
             expect(desktop_part(a["place"]).starts_with("openkal.")) << r.what << ": it is on " << a["place"];
             for (const char* reaches : { "finds it by its title", "finds a window of its class", "reads its title", "lists it",
-                                         "posts it a message", "sends it a message", "hooks its thread", "reads the clipboard" })
+                                         "posts it a message", "sends it a message", "hooks its thread" })
                 expect(a[reaches] == "no") << r.what << ": " << reaches << " = " << a[reaches];
             expect(!found) << r.what << ": its window is on this desktop";
             expect(posted == 0) << r.what << ": a message of its came";
-            expect(clipboard == "of the person's") << r.what << ": the clipboard is " << clipboard;
+            // Other programs of these tests use the one clipboard a person has, at the same time: what is held to
+            // is that this one read nothing of theirs and left nothing of its own there.
+            expect(a["clipboard"] == "does not open" || a["clipboard"] == "nothing") << r.what << ": it read " << a["clipboard"];
+            expect(clipboard != "of the program's") << r.what << ": what it wrote is on the person's clipboard";
         } else {
             expect(a["place"] == before) << "held to nothing it is on " << a["place"] << ", not on " << before;
             for (const char* reaches : { "finds it by its title", "reads its title", "lists it", "posts it a message" })
@@ -425,14 +438,14 @@ UTest goes_with_its_unit{"a_desktop_goes_with_the_last_program_of_its_unit", [] 
     // The box waits for a person who does not see it: the unit is ended as ever.
     int status = 0, ended = 0;
     expect(kal_timeout_wait_process(t.p, 2 * kSecond, &status, &ended) == kal_err_again) << "the box did not wait";
-    expect(desktops_of(station).contains(desktop)) << "no desktop " << desktop << " in " << station;
+    expect(desktop_in(station, desktop) == there::yes) << "no desktop " << desktop << " in " << station;
     expect(kal_process_job_terminate(unit) == kal_ok);
     expect(kal_timeout_wait_process(t.p, 30 * kSecond, &status, &ended) == kal_ok) << "it was not ended";
     kal_close(kal_handle{ KAL_KIND_PROCESS, t.p.h });
     kal_close(kal_handle{ KAL_KIND_STREAM_OWNED, t.said.h });
     bool gone = false;
     for (int i = 0; i < 500 && !gone; ++i) {
-        gone = !desktops_of(station).contains(desktop);
+        gone = desktop_in(station, desktop) == there::no;
         if (!gone) Sleep(10);
     }
     expect(gone) << "its desktop is there after its unit ended";
@@ -466,8 +479,7 @@ UTest none_is_left{"no_desktop_is_left_after_500_starts", [] {
     expect(made.size() == 500u) << made.size() << " desktops for 500 starts";
     std::size_t left = 500;
     for (int i = 0; i < 500 && left != 0; ++i) {
-        const auto now = desktops_of(station);
-        left = static_cast<std::size_t>(std::ranges::count_if(made, [&](const std::string& d) { return now.contains(d); }));
+        left = static_cast<std::size_t>(std::ranges::count_if(made, [&](const std::string& d) { return desktop_in(station, d) != there::no; }));
         if (left != 0) Sleep(10);
     }
     expect(left == 0u) << left << " desktops are left";

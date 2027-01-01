@@ -1627,6 +1627,7 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
         return is;
     };
     // It reads nothing, leaves nothing of its own there and does not empty it: the clipboard it is at is its station's.
+    // Other programs of these tests use the person's clipboard at the same time, each leaving a text of its own.
     const auto reads = [](int ended) { return ended < 100 || ended > 108 || ((ended - 100) & 1) != 0; };
     for (int round = 0; round < 6; ++round) {
         // Every second time within a unit of its starter's, as whoever keeps account of what it starts has it.
@@ -1634,7 +1635,7 @@ UTest what_it_types{"a_confined_program_types_nothing_and_has_no_clipboard", [] 
         const auto after = afterwards();
         std::printf("the clipboard: held %d%s, and on it afterwards \"%s\"\n", held, round % 2 ? " within a unit" : "", after.c_str());
         expect(!reads(held)) << "it reads it: " << held;
-        expect(after == "openkal outside" || after == "does not open") << "the clipboard is not as it was: " << after;
+        expect(after != "its own" && after != "nothing") << "the clipboard is not as it was: " << after;
     }
     const int free = ends("desktop", 0, nullptr);
     std::printf("held to nothing %d (1 read, 2 wrote, 4 emptied, 8 did not open it), and \"%s\"\n", free, afterwards().c_str());
