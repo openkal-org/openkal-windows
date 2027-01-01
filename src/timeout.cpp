@@ -2,58 +2,46 @@
 #include "internal.h"
 #include "endpoint.h"
 #include "interface.h"
+#include "without_waiting.h"
 #include <openkal/timeout.h>
 #include <openkal/process.h>
+#include <openkal/stream.h>
 
 namespace okw { void* process_handle(kal_process p); }
 
 // openkal.timeout on this system.
 //
-// THE BOUND IS APPLIED BEFORE THE OPERATION AND NOT DURING IT, which is what
-// clause 6.3 leaves an implementation able to do: `WSAPoll' reports whether a
-// socket would transfer without blocking, so a bounded read is a bounded wait
-// for readiness followed by the ordinary read.
+// A BOUNDED TRANSFER IS ONE THAT IS ISSUED, WAITED FOR NO LATER THAN ITS BOUND, AND CANCELLED THEN
+// (without_waiting.h). A report of readiness is made to every context that waits for one thing, so a
+// transfer that followed one could wait for the next thing, past the bound (openkal 0.27.9, clause
+// 6.6). What a transfer had done when it was cancelled is its caller's.
 //
 // AND NO SINGLE CALL ANSWERS FOR EVERY RESOURCE HERE, WHICH IS THE ONE
 // PLACE THIS SYSTEM DIFFERS FROM THE OTHER TWO IN KIND RATHER THAN IN SPELLING.
 //
-// There, one call answers for every descriptor. Here a socket, a pipe and a
-// file are different kinds of object: `WSAPoll' takes only the first, a pipe is
-// asked with `PeekNamedPipe', and a file is always ready because a read from
-// one does not wait. Three enquiries, one per kind, chosen by asking what the
-// handle is.
-//
-// AND THE PIPE IS NOT OPTIONAL. `openkal.process' makes a channel out of a
-// pipe here, so a C library above this implementation reaches `poll' and
-// `select' upon one --- and a `select' that reported `kal_err_not_supported'
-// for a pipe would make every program that waits on a subprocess's output stop.
-// Measured: openkal-musl's own network probe, on the row that builds for this
-// system, reported `select reports the read end ready (errno=38)'.
-//
-// A SOCKET ALSO REPORTS `FILE_TYPE_PIPE', so the socket enquiry is made
-// FIRST and the file type only decides what a non-socket is.
+//   a socket            read and written with an OVERLAPPED of its own; `WSAPoll' says first that
+//                       there is room, so that a send is not cancelled with a part of it gone
+//   a pipe that was     the same. A write is of no more than the room the pipe states
+//   opened overlapped   (FILE_PIPE_LOCAL_INFORMATION): the system does not say what a cancelled
+//   (kal_process_pipe's) write had put there. Where it states none, one byte, which is there or not
+//   a synchronous pipe  no transfer upon it can be given up: it is asked what is there, or how much
+//   (another program's) room, and that much is transferred, by one context at a time
+//   a file              always ready: a transfer does not wait for another program
 //
 // ⇒ What remains unbounded is a character device --- a console --- and
 // `kal_err_not_supported' is what this interface states for a resource an
 // implementation does not cover: "AN IMPLEMENTATION MAY PROVIDE THIS FOR SOME
 // OF ITS RESOURCES AND NOT OTHERS, and reports kal_err_not_supported for the
 // rest. That is not the defect clause 6.4 describes."
+//
+// WHAT CANNOT BE HELD. A synchronous pipe that states no room for a write is full, or has a reader
+// waiting with a buffer of the pipe's size: a byte is written, which the reader takes and a full
+// pipe waits for. Another program that reads or writes the same end of a synchronous pipe can have
+// what was seen before this one transfers. A context of this program that writes without a bound
+// while one with a bound does can fill the room that was stated, and the bounded write is then
+// cancelled with a part of it gone and not counted.
 
 namespace {
-
-// A duration of zero denotes no bound, which is the convention kal_task_wait
-// establishes. `WSAPoll' expresses that with a negative number.
-//
-// A BOUND SHORTER THAN A MILLISECOND ROUNDS UP TO ONE AND NOT DOWN TO NONE.
-// Rounding down would turn a wait into a poll, and the header is explicit: a
-// caller that asks for less is not refused and does not get less.
-int bound_ms(kal_u64 ns) {
-    if (ns == 0) return -1;
-    kal_u64 ms = ns / 1000000ull;
-    if (ms == 0) ms = 1;
-    if (ms > 0x7fffffffull) ms = 0x7fffffffull;
-    return static_cast<int>(ms);
-}
 
 // Whether this word names a socket, which is the first question because a
 // socket also reports `FILE_TYPE_PIPE'.
@@ -85,20 +73,20 @@ shape shape_of(SOCKET raw) {
     }
 }
 
-// Waits for one socket. Reports kal_ok when it is ready, kal_err_again when the
-// bound expired, and a translated error otherwise.
-int await(SOCKET s, short events, kal_u64 ns) {
+// Waits for one socket until `until'. Reports kal_ok when it is ready, kal_err_again when the
+// bound is over, and a translated error otherwise.
+int await(SOCKET s, short events, kal_u64 until) {
     auto* n = okw::net_or_null();
     if (n == nullptr) return kal_err_not_supported;
     WSAPOLLFD_ p{ s, events, 0 };
-    const int r = n->poll(&p, 1, bound_ms(ns));
-    // THE REAL ERROR IS KEPT HERE AND NARROWED IN `await_stream'. This
-    // function is reached with a socket this implementation made --- from
-    // `kal_timeout_accept' and `kal_timeout_recv_from', where the resource is
-    // known --- so a failure carries information a caller can act upon. It is
-    // reached with a caller's stream through `await_stream', where the resource
-    // is not known, and that is where the answer is narrowed to the set the
-    // interface defines.
+    int r;
+    do {
+        const DWORD ms = okw::milliseconds_left(until);
+        r = n->poll(&p, 1, ms == INFINITE ? -1 : static_cast<int>(ms > 0x7fffffffu ? 0x7fffffffu : ms));
+    } while (r == 0 && !okw::over(until));
+    // THE REAL ERROR IS KEPT HERE AND NARROWED WHERE A CALLER'S STREAM ASKS: a
+    // listener of this implementation's is a known resource, so a failure carries
+    // information a caller can act upon.
     if (r < 0) return okw::last_socket_error();
     if (r == 0) return kal_err_again;   // the bound expired
     // A socket reported as failed or hung up is ready in the sense that the
@@ -106,100 +94,95 @@ int await(SOCKET s, short events, kal_u64 ns) {
     return kal_ok;
 }
 
-// Waits for a pipe to have bytes, without taking them.
-//
-// `PeekNamedPipe' IS THE ONE NON-DESTRUCTIVE READINESS ENQUIRY IN THIS WHOLE
-// ECOSYSTEM, and it is why this implementation needs no read-ahead where the
-// port above it does. It reports how many bytes are there and takes none.
-//
-// A CLOSED WRITING END IS READY AND NOT AN ERROR. The call then fails with
-// `ERROR_BROKEN_PIPE', and a read that follows reports the end of input without
-// waiting --- which is what readiness asserts. Reporting the failure here would
-// make a program that reads until end-of-input wait for ever instead.
-//
-// THE BOUND IS MEASURED, NOT COUNTED (0.13.3). The loop counted its sleeps as
-// milliseconds, and `Sleep(1)' sleeps until the next tick of the system's timer
-// --- 15.6 ms by default --- so a 100 ms bound waited about a second and a
-// half. Measured through mcpplibs.os: a program whose bounded read of 100 ms
-// should have expired received input written 400 ms after it began. The time
-// passed is read from the performance counter.
-int await_pipe(HANDLE h, kal_u64 ns) {
-    const int ms = bound_ms(ns);
-    LARGE_INTEGER frequency{}, started{};
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&started);
-    auto waited_ms = [&]() -> kal_u64 {
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        if (frequency.QuadPart <= 0) return static_cast<kal_u64>(ms);
-        return static_cast<kal_u64>(now.QuadPart - started.QuadPart) * 1000u
-             / static_cast<kal_u64>(frequency.QuadPart);
-    };
+// The room a pipe states for a write; -1 where it does not say.
+long long room_of(HANDLE h) {
+    struct { ULONG type, configuration, most, current, inbound, readable, outbound, quota, state, end; } is{};
+    okw::io_status_block status{};
+    if (!okw::ok(okw::NtQueryInformationFile(h, &status, &is, sizeof is, 24 /* FilePipeLocalInformation */))) return -1;
+    return static_cast<long long>(is.quota);
+}
+
+// One transfer upon an overlapped handle, given up at `until': the count, or the negated condition.
+kal_intptr within(HANDLE h, void* buf, DWORD want, bool write, kal_u64 until) {
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ev == nullptr) return -okw::translate_win32(GetLastError());
+    DWORD moved = 0, err = 0;
+    bool expired = false, ok = false, again = false;
+    do {
+        OVERLAPPED ov{};
+        // The event's lowest bit is set: a queue's port is not sent this transfer's completion (stream.cpp).
+        ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
+        moved = 0;
+        ok = (write ? WriteFile(h, buf, want, &moved, &ov) : ReadFile(h, buf, want, &moved, &ov)) != 0;
+        if (!ok) {
+            err = GetLastError();
+            if (err == ERROR_IO_PENDING) ok = okw::settle(h, &ov, ev, until, &moved, &err, &expired);
+        }
+        // A read that another context's cancel ended waits on, within the same bound (endpoint.h).
+        again = !ok && !expired && !write && moved == 0 && okw::read_was_ended_by_another(h, err);
+        if (again && okw::over(until)) { again = false; expired = true; }
+    } while (again);
+    CloseHandle(ev);
+    if (ok) return static_cast<kal_intptr>(moved);
+    if (expired) return -kal_err_again;
+    if (!write && (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF)) return 0;
+    return -okw::translate_win32(err);
+}
+
+// A turn at a handle, waited for no later than `until'.
+bool turn(HANDLE h, okw::way w, kal_u64 until) {
+    while (!okw::claim(h, w)) {
+        if (okw::over(until)) return false;
+        Sleep(1);
+    }
+    return true;
+}
+
+// A read of a pipe that has no transfer of its own: what is there, when something is.
+kal_intptr read_synchronous(HANDLE h, void* buf, DWORD want, kal_u64 until) {
     for (;;) {
-        DWORD available = 0;
+        if (!turn(h, okw::way::in, until)) return -kal_err_again;
+        DWORD available = 0, got = 0;
+        kal_intptr answer = -kal_err_again;
+        bool done = false;
         if (!PeekNamedPipe(h, nullptr, 0, nullptr, &available, nullptr)) {
             const DWORD e = GetLastError();
-            if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) return kal_ok;
-            // A FAILURE OF THE ENQUIRY IS NOT AN ERROR OF THE TRANSFER, and
-            // reporting it as one would put this operation's answer outside the
-            // set the interface defines for it. What this call could not do is
-            // BOUND the operation; the transfer that follows reports whatever
-            // is wrong with the resource, in the words it already uses.
-            return kal_err_not_supported;
+            done = true;
+            // What this call could not do is BOUND the operation.
+            answer = e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED ? 0 : -kal_err_not_supported;
+        } else if (available > 0) {
+            done = true;
+            answer = ReadFile(h, buf, available < want ? available : want, &got, nullptr) ? static_cast<kal_intptr>(got)
+                                                                                          : -okw::translate_win32(GetLastError());
         }
-        if (available > 0) return kal_ok;
-        if (ms == 0) return kal_err_again;
-        if (ms > 0 && waited_ms() >= static_cast<kal_u64>(ms)) return kal_err_again;
+        okw::unclaim(h, okw::way::in);
+        if (done || okw::over(until)) return answer;
         // The interval this interface reports as its granularity, so the cost of
         // the loop is the number already stated rather than a second one.
         Sleep(1);
     }
 }
 
-// EVERY PATH OUT OF THIS FUNCTION IS ONE OF THREE: kal_ok, kal_err_again,
-// kal_err_not_supported.
-//
-// That is the set `openkal.timeout' defines for the WAIT it adds, and keeping
-// to it is what makes a bounded operation distinguishable from an ordinary one.
-// An error belonging to the RESOURCE --- an invalid handle, a reset connection
-// --- is the transfer's to report, and the transfer follows this call.
-//
-// MEASURED TWICE, BOTH TIMES AS THE SAME SHAPE. An earlier form returned
-// `kal_err_invalid' for a handle of zero; a later one returned whatever
-// `PeekNamedPipe' or `WSAPoll' had failed with. The conformance suite reported
-// both as "a bounded read reports success, an expiry, or a refusal" not
-// holding, and the second time only under Wine --- which is to say, only where
-// the system chose a different error for the same condition.
-int await_stream(kal_stream s, short events, kal_u64 ns) {
-    // ONE REASON TO REFUSE, AND NOT TWO. An earlier form answered a null or
-    // invalid handle with `kal_err_invalid' and everything else with
-    // `kal_err_not_supported', and the conformance suite reported both bounded
-    // reads of the standard input as not holding: a run whose standard input is
-    // not attached has a handle of zero, and the suite's list of admissible
-    // answers is the interface's --- success, an expiry, or a refusal.
-    //
-    // The early return was answering a DIFFERENT QUESTION. "Is this handle
-    // valid" is what the unbounded operation answers; what this interface
-    // answers is whether this implementation can bound an operation upon this
-    // resource.
-    const SOCKET raw = static_cast<SOCKET>(s.h);
-    switch (shape_of(raw)) {
-        case shape::socket: {
-            const int r = await(raw, events, ns);
-            // Narrowed here and not in `await': see the note there.
-            return (r == kal_ok || r == kal_err_again) ? r : kal_err_not_supported;
-        }
-        case shape::pipe:
-            // Writability is not enquired of: this system has no call that
-            // reports whether a pipe would accept bytes without blocking, and a
-            // write to one completes or reports. openkal-musl's okm_poll.c
-            // records the same answer for the same reason.
-            if (events == POLLWRNORM_) return kal_ok;
-            return await_pipe(reinterpret_cast<HANDLE>(raw), ns);
-        case shape::ready:  return kal_ok;
-        case shape::none:   return kal_err_not_supported;
-    }
-    return kal_err_not_supported;
+// One write upon a pipe, of no more than it has room for.
+kal_intptr write_pipe(HANDLE h, const unsigned char* from, kal_uintptr len, bool overlapped, kal_u64 until) {
+    if (!turn(h, okw::way::out, until)) return -kal_err_again;
+    const long long room = room_of(h);
+    const kal_uintptr most = room < 0 ? 512u : room == 0 ? 1u : static_cast<kal_uintptr>(room);
+    const DWORD chunk = static_cast<DWORD>(len < most ? len : most);
+    kal_intptr answer;
+    DWORD moved = 0;
+    if (overlapped) answer = within(h, const_cast<unsigned char*>(from), chunk, true, until);
+    else answer = WriteFile(h, from, chunk, &moved, nullptr) ? static_cast<kal_intptr>(moved) : -okw::translate_win32(GetLastError());
+    okw::unclaim(h, okw::way::out);
+    return answer;
+}
+
+// One write upon a socket, when there is room.
+kal_intptr write_socket(SOCKET s, const unsigned char* from, kal_uintptr len, kal_u64 until) {
+    const int r = await(s, POLLWRNORM_, until);
+    if (r != kal_ok) return r == kal_err_again ? -kal_err_again : -kal_err_not_supported;
+    const DWORD chunk = static_cast<DWORD>(len < 65536u ? len : 65536u);
+    return within(reinterpret_cast<HANDLE>(s), const_cast<unsigned char*>(from), chunk, true, until);
 }
 
 }  // namespace
@@ -210,22 +193,55 @@ kal_intptr kal_timeout_read(kal_stream s, void* buf, kal_uintptr len, kal_u64 ns
     // A transfer of zero bytes does not wait and is not bounded. Waiting first
     // would turn a call that always succeeds into one that can expire.
     if (len == 0) return 0;
-    // A socket whose read direction this program ended is at its end, at
-    // once: the system reports no readiness for it (src/net.cpp).
-    if (shape_of(static_cast<SOCKET>(s.h)) == shape::socket && okw::read_ended(static_cast<SOCKET>(s.h)))
-        return 0;
-
-    if (const int rc = await_stream(s, POLLRDNORM_, ns); rc != kal_ok)
-        return -rc;
-    return kal_stream_read(s, buf, len);
+    const SOCKET raw = static_cast<SOCKET>(s.h);
+    HANDLE h = reinterpret_cast<HANDLE>(s.h);
+    const kal_u64 until = okw::deadline(ns);
+    const DWORD want = len > 0x7fffffffu ? 0x7fffffffu : static_cast<DWORD>(len);
+    // Nothing is asked of a handle that a call waits inside (without_waiting.h).
+    if (!turn(h, okw::way::in, until)) return -kal_err_again;
+    const shape what = shape_of(raw);
+    const bool overlapped = what == shape::socket || (what == shape::pipe && okw::asynchronous(h));
+    okw::unclaim(h, okw::way::in);
+    switch (what) {
+        case shape::socket: {
+            // A socket whose read direction this program ended is at its end, at
+            // once: the system reports no readiness for it (src/net.cpp).
+            if (okw::read_ended(raw)) return 0;
+            const kal_intptr n = within(h, buf, want, false, until);
+            return n < 0 && n != -kal_err_again && okw::read_ended(raw) ? 0 : n;
+        }
+        case shape::pipe: return overlapped ? within(h, buf, want, false, until) : read_synchronous(h, buf, want, until);
+        case shape::ready: return kal_stream_read(s, buf, len);
+        // ONE ANSWER FOR A RESOURCE THIS CANNOT BOUND, a handle of zero among them: the conformance
+        // suite holds a bounded operation to success, an expiry, or a refusal.
+        case shape::none: return -kal_err_not_supported;
+    }
+    return -kal_err_not_supported;
 }
 
+// The whole buffer, or what had moved when the bound was over or a condition was met (clause 7.4):
+// the room there is may be less than what is to be written.
 kal_intptr kal_timeout_write(kal_stream s, const void* buf, kal_uintptr len, kal_u64 ns) {
     if (len == 0) return 0;
+    const SOCKET raw = static_cast<SOCKET>(s.h);
+    HANDLE h = reinterpret_cast<HANDLE>(s.h);
+    const kal_u64 until = okw::deadline(ns);
+    if (!turn(h, okw::way::out, until)) return -kal_err_again;
+    const shape what = shape_of(raw);
+    const bool overlapped = what == shape::pipe && okw::asynchronous(h);
+    okw::unclaim(h, okw::way::out);
+    if (what == shape::ready) return kal_stream_write(s, buf, len);
+    if (what == shape::none) return -kal_err_not_supported;
 
-    if (const int rc = await_stream(s, POLLWRNORM_, ns); rc != kal_ok)
-        return -rc;
-    return kal_stream_write(s, buf, len);
+    const auto* from = static_cast<const unsigned char*>(buf);
+    kal_uintptr done = 0;
+    for (;;) {
+        const kal_intptr n = what == shape::socket ? write_socket(raw, from + done, len - done, until)
+                                                   : write_pipe(h, from + done, len - done, overlapped, until);
+        if (n <= 0) return done != 0 ? static_cast<kal_intptr>(done) : n;
+        done += static_cast<kal_uintptr>(n);
+        if (done == len || okw::over(until)) return static_cast<kal_intptr>(done);
+    }
 }
 
 int kal_timeout_accept(kal_listener l, kal_u64 ns, kal_conn* out) {
@@ -234,8 +250,14 @@ int kal_timeout_accept(kal_listener l, kal_u64 ns, kal_conn* out) {
     const SOCKET s = okw::unpack_socket(l.h);
     if (s == INVALID_SOCKET) return kal_err_invalid;
 
-    if (const int rc = await(s, POLLRDNORM_, ns); rc != kal_ok) return rc;
-    return okw_net_accept(l, out);
+    const kal_u64 until = okw::deadline(ns);
+    for (unsigned missed = 0;;) {
+        if (const int rc = await(s, POLLRDNORM_, until); rc != kal_ok) return rc;
+        const int e = okw_net_accept_now(l, out);
+        if (e != kal_err_again) return e;   // again: another context accepted what was reported
+        if (okw::over(until)) return kal_err_again;
+        if (++missed > 3) Sleep(1);
+    }
 }
 
 int kal_timeout_conn_open(kal_uintptr shape, const kal_place* at, kal_u64 ns, kal_conn* out) {
@@ -244,11 +266,7 @@ int kal_timeout_conn_open(kal_uintptr shape, const kal_place* at, kal_u64 ns, ka
 
 kal_intptr kal_timeout_recv_from(kal_datagram d, void* buf, kal_uintptr len,
                                  kal_endpoint* from, kal_u64 ns) {
-    const SOCKET s = okw::unpack_socket(d.h);
-    if (s == INVALID_SOCKET) return -kal_err_invalid;
-
-    if (const int rc = await(s, POLLRDNORM_, ns); rc != kal_ok) return -rc;
-    return kal_datagram_recv_from(d, buf, len, from);
+    return okw_datagram_recv(d, buf, len, from, okw::deadline(ns));
 }
 
 int kal_timeout_wait_process(kal_process p, kal_u64 ns, int* status, int* terminated) {
@@ -263,8 +281,11 @@ int kal_timeout_wait_process(kal_process p, kal_u64 ns, int* status, int* termin
     // other two poll a child in a loop because neither has a bounded wait for
     // one; here waiting upon an object with a bound IS the primitive, and the
     // bound is stated in the same milliseconds `WSAPoll' takes.
-    const DWORD r = WaitForSingleObject(h, ns == 0 ? INFINITE
-                                                   : static_cast<DWORD>(bound_ms(ns)));
+    // The bound is measured: a wait may be answered a tick of the system's timer early.
+    const kal_u64 until = okw::deadline(ns);
+    DWORD r;
+    do r = WaitForSingleObject(h, okw::milliseconds_left(until));
+    while (r == WAIT_TIMEOUT_ && !okw::over(until));
     if (r == WAIT_TIMEOUT_) return kal_err_again;
     if (r != WAIT_OBJECT_0) return okw::translate_win32(GetLastError());
 

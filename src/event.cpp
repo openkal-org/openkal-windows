@@ -104,6 +104,8 @@ struct op {
     bool          message;        // upon a message pipe
     okw_outgoing  out;            // the message a send writes
     bool          sent;           // and the pipe has
+    void*         into;           // a stream's read: its buffer, and how much of it
+    DWORD         want;
     SOCKET        accepted;       // the socket an accept fills
     HANDLE        wait;           // an end's wait packet
     unsigned long long seq;       // an end's, as its packet carries it
@@ -171,6 +173,8 @@ op* make_op(op_kind kind, kal_u64 tag, HANDLE h, kal_uintptr word) {
     o->h = h;
     o->word = word;
     o->msg = nullptr;
+    o->into = nullptr;
+    o->want = 0;
     o->message = false;
     o->out = {};
     o->sent = false;
@@ -252,6 +256,33 @@ kal_intptr transferred(const op& o, long status, kal_uintptr bytes) {
     return -okw::translate_nt(status);
 }
 
+// A receive's wait, begun again: a read of no bytes, which takes nothing. False where the system refuses it.
+bool wait_again(op* o) {
+    o->ov = OVERLAPPED{};
+    DWORD moved = 0;
+    if (ReadFile(o->h, o->address, 0, &moved, &o->ov)) return true;
+    const DWORD e = GetLastError();
+    return e == ERROR_IO_PENDING || e == ERROR_MORE_DATA;
+}
+
+// THE LISTEN OF AN ACCEPT AT A MESSAGE LISTENER, upon the instance that waits at this moment: another context's
+// accept takes an instance at any time. The record is listed and the caller holds the lock. The system's word for the
+// listen; ERROR_IO_PENDING and 0 are followed by a packet.
+DWORD listen_upon(queue* q, op* o) {
+    const kal_listener l{ okw::conn_word(o->word) };
+    for (;;) {
+        o->ov = OVERLAPPED{};
+        okw_u32 why = 0;
+        kal_u64 turn = 0;
+        if (okw_channel_listen(l, o->h, &o->ov, &turn, &why)) {
+            o->seq = turn;
+            return why;
+        }
+        o->h = okw_channel_ready(l);
+        if (o->h == nullptr || !associate(q, o->h)) return ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
 // AN OPERATION UPON A MESSAGE PIPE, DONE (above): with the status its packet carries, or at the
 // submission, where an accept found a connector there. What was cancelled took nothing: a message
 // stays for the next receive and a connector for the next accept, and their source may have been
@@ -263,7 +294,13 @@ void message_done(queue* q, op* o, long status) {
     if (status == kStatusCancelled || (o->cancelled && !o->sent)) {
         result = -kal_err_closed;
     } else if (o->kind == op_kind::recv && status == okw::status_buffer_overflow) {
-        const int e = kal_conn_recv(kal_conn{ o->word }, o->msg);
+        // Another context may have had the message by now, and this is a wait with a bound of its own: nothing is
+        // waited for here, and the operation waits on (openkal 0.27.9, clause 6.6).
+        int e = okw_conn_recv(kal_conn{ o->word }, o->msg, false);
+        if (e == kal_err_again && !o->released) {
+            if (wait_again(o)) return;
+            e = okw::translate_win32(GetLastError());
+        }
         result = e == kal_ok ? static_cast<kal_intptr>(o->msg->len) : -e;
         count = e == kal_ok ? o->msg->count : 0;
     } else if (status < 0) {
@@ -271,9 +308,15 @@ void message_done(queue* q, op* o, long status) {
     } else if (o->kind == op_kind::recv) {
         result = -kal_err_io;   // a message of no bytes, which openkal's are not
     } else if (o->kind == op_kind::accept) {
-        with_no_queue(q, o->h);
         kal_conn c{};
-        const int e = okw_channel_accepted(kal_listener{ okw::conn_word(o->word) }, &c);
+        int e;
+        // Where another context had this instance, the operation waits for the next connector.
+        while ((e = okw_channel_accepted(kal_listener{ okw::conn_word(o->word) }, o->seq, &c)) == kal_err_again) {
+            const DWORD why = listen_upon(q, o);
+            if (why == 0 || why == ERROR_IO_PENDING) return;
+            if (!okw_channel_connected(why)) { e = okw::translate_win32(why); break; }
+        }
+        if (e == kal_ok) with_no_queue(q, o->h);
         result = -e;
         word = e == kal_ok ? c.h | okw::kMessageConn : 0;
     } else {
@@ -296,14 +339,24 @@ void arrived(queue* q, op* o) {
         return;
     }
     const kal_uintptr bytes = static_cast<kal_uintptr>(o->ov.InternalHigh);
+    // A read that another context's cancel ended waits on (endpoint.h).
+    if (status == kStatusCancelled && bytes == 0 && !o->cancelled && !o->released && !o->detached && o->into != nullptr
+        && okw::read_was_ended_by_another(o->h, ERROR_OPERATION_ABORTED)) {
+        o->ov = OVERLAPPED{};
+        DWORD moved = 0;
+        if (ReadFile(o->h, o->into, o->want, &moved, &o->ov) || GetLastError() == ERROR_IO_PENDING) return;
+    }
     kal_intptr result = transferred(*o, status, bytes);
     kal_uintptr word = 0, count = 0;
     if (o->kind == op_kind::accept && result >= 0 && o->released) result = -kal_err_closed;   // what it took goes with the listener
     if (o->kind == op_kind::accept && result >= 0) {
         auto* n = okw::net_or_null();
         const SOCKET listening = static_cast<SOCKET>(reinterpret_cast<kal_uintptr>(o->h));
+        unsigned long waits_then = 0;   // the listener does not wait (net.cpp); what it accepted does
+        DWORD told = 0;
         if (n && n->set_option(o->accepted, 0xffff /* SOL_SOCKET */, 0x700B /* SO_UPDATE_ACCEPT_CONTEXT */,
-                               reinterpret_cast<const char*>(&listening), sizeof listening) == 0) {
+                               reinterpret_cast<const char*>(&listening), sizeof listening) == 0
+            && n->ioctl(o->accepted, 0x8004667Eu /* FIONBIO */, &waits_then, sizeof waits_then, nullptr, 0, &told, nullptr, nullptr) == 0) {
             word = okw::pack_socket(o->accepted);
             if (word) o->accepted = INVALID_SOCKET;   // the caller's now
             result = word ? 0 : -kal_err_no_memory;
@@ -342,12 +395,19 @@ void cancel(queue* q, op* o) {
     CancelIoEx(o->h, &o->ov);
 }
 
+// AN ACCEPT'S SOURCE IS ITS LISTENER. The instance it listens upon at a message listener becomes a connection when
+// any context accepts, and an operation upon that connection is not one upon the record that still names it.
+bool same_source(const op& p, const op& o) {
+    if ((p.kind == op_kind::accept) != (o.kind == op_kind::accept)) return false;
+    return o.kind == op_kind::accept ? p.word == o.word : p.h == o.h;
+}
+
 // A listed record with the same source in the same direction; the caller holds the lock.
-bool busy(queue* q, HANDLE h, op_kind kind) {
+bool busy(queue* q, const op& o) {
     for (kal_uintptr i = 0; i < q->ops_n; ++i) {
         const op* p = q->ops[i];
-        if (p->detached || p->released || p->h != h) continue;
-        if (kind == op_kind::exit ? p->kind == op_kind::exit : (p->kind != op_kind::exit && reads(p->kind) == reads(kind)))
+        if (p->detached || p->released || !same_source(*p, o)) continue;
+        if (o.kind == op_kind::exit ? p->kind == op_kind::exit : (p->kind != op_kind::exit && reads(p->kind) == reads(o.kind)))
             return true;
     }
     return false;
@@ -357,16 +417,16 @@ bool busy(queue* q, HANDLE h, op_kind kind) {
 // associated with, so a stream has transfers outstanding in one queue at a time: moving it to
 // another while one is outstanding would send that one's packet where nothing waits for it. One
 // that has none leaves the queue it was in. The caller holds g_lock and not the queue's.
-bool elsewhere(queue* q, HANDLE h) {
+bool elsewhere(queue* q, const op& o) {
     for (queue* other = g_queues; other; other = other->next) {
         if (other == q) continue;
         AcquireSRWLockExclusive(&other->lock);
         bool found = false;
         for (kal_uintptr i = 0; i < other->ops_n && !found; ++i) {
             const op* p = other->ops[i];
-            found = p->kind != op_kind::exit && !p->released && p->h == h;
+            found = p->kind != op_kind::exit && !p->released && same_source(*p, o);
         }
-        if (!found) leave(other, h);
+        if (!found) leave(other, o.h);
         ReleaseSRWLockExclusive(&other->lock);
         if (found) return true;
     }
@@ -412,11 +472,11 @@ int enlist(queue* q, op* o) {
 // it under; or the refusal, the record released and nothing held.
 int place(queue* q, op* o) {
     AcquireSRWLockExclusive(&g_lock);
-    const bool moved = elsewhere(q, o->h);
+    const bool moved = elsewhere(q, *o);
     ReleaseSRWLockExclusive(&g_lock);
     if (moved) { free_op(o); return kal_err_again; }
     AcquireSRWLockExclusive(&q->lock);
-    const int e = busy(q, o->h, o->kind) || !associate(q, o->h) ? kal_err_again : enlist(q, o);
+    const int e = busy(q, *o) || !associate(q, o->h) ? kal_err_again : enlist(q, o);
     if (e == kal_ok) return kal_ok;
     ReleaseSRWLockExclusive(&q->lock);
     free_op(o);
@@ -444,6 +504,7 @@ int submit_transfer(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, void
     op* o = make_op(kind, tag, h, word);
     if (!o) return kal_err_no_memory;
     o->msg = msg;
+    if (reads(kind)) o->into = buf, o->want = want;
     if (const int e = place(q, o); e != kal_ok) return e;
     const int e = issue(q, o, buf, want);
     ReleaseSRWLockExclusive(&q->lock);
@@ -463,11 +524,12 @@ int submit_message(kal_event qh, op_kind kind, HANDLE h, kal_uintptr word, kal_m
     const int refused = kind == op_kind::send ? okw_channel_compose(kal_conn{ okw::conn_word(word) }, msg->bytes, msg->len, msg->handles, msg->count, &o->out) : kal_ok;
     if (const int e = place(q, o); e != kal_ok) return e;
     DWORD moved = 0;
-    const BOOL ok = refused != kal_ok         ? FALSE
-                  : kind == op_kind::send ? WriteFile(h, o->out.bytes, o->out.len, &moved, &o->ov)
-                  : kind == op_kind::recv ? ReadFile(h, o->address, 0, &moved, &o->ov)
-                                          : ConnectNamedPipe(h, &o->ov);
-    const DWORD e = ok || refused != kal_ok ? 0 : GetLastError();
+    DWORD e = 0;
+    if (refused == kal_ok) {
+        if (kind == op_kind::accept) e = listen_upon(q, o);
+        else if (!(kind == op_kind::send ? WriteFile(h, o->out.bytes, o->out.len, &moved, &o->ov)
+                                         : ReadFile(h, o->address, 0, &moved, &o->ov))) e = GetLastError();
+    }
     if (refused != kal_ok || (e != 0 && e != ERROR_IO_PENDING && e != ERROR_MORE_DATA)) {
         // Done at once, and no packet arrives: a connector was there, or the operation was refused.
         if (kind == op_kind::accept && okw_channel_connected(e)) {
@@ -499,9 +561,13 @@ void event_forget(kal_uintptr kind, kal_uintptr word, void* h) {
         for (kal_uintptr i = q->ops_n; i-- > 0;) {
             if (i >= q->ops_n) continue;
             op* o = q->ops[i];
+            // An accept's source is its listener, by the listener's word: the instance it listens upon may be a
+            // connection of another context's by now.
             const bool match = program     ? o->kind == op_kind::exit && o->word == word
                              : directory   ? o->kind == op_kind::watch && !o->released && o->word == word
-                                           : o->kind != op_kind::exit && o->kind != op_kind::watch && !o->released && o->h == h;
+                             : kind == KAL_KIND_LISTENER ? o->kind == op_kind::accept && !o->released && o->word == word
+                                           : o->kind != op_kind::exit && o->kind != op_kind::watch && o->kind != op_kind::accept
+                                                 && !o->released && o->h == h;
             if (!match) continue;
             o->released = true;
             cancel(q, o);
@@ -518,6 +584,18 @@ kal_uintptr event_props() {
     return KAL_EVENT_PROP_PIPE | KAL_EVENT_PROP_CONN | KAL_EVENT_PROP_MESSAGE | KAL_EVENT_PROP_SEND | KAL_EVENT_PROP_FILE
          | KAL_EVENT_PROP_WATCH
          | (waits() ? KAL_EVENT_PROP_EXIT : 0);
+}
+
+void event_unjoin(void* h) {
+    if (okw::atomic::load(&g_live) == 0) return;
+    AcquireSRWLockExclusive(&g_lock);
+    for (queue* q = g_queues; q; q = q->next) {
+        AcquireSRWLockExclusive(&q->lock);
+        for (kal_uintptr i = 0; i < q->joined_n; ++i)
+            if (q->joined[i] == h) { with_no_queue(q, h); break; }
+        ReleaseSRWLockExclusive(&q->lock);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 void event_close(kal_event qh) {

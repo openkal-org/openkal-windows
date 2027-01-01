@@ -1,5 +1,6 @@
 #include "win.h"
 #include "endpoint.h"
+#include "without_waiting.h"
 #include <openkal/stream.h>
 
 // The transfer operations of openkal.stream. A file, a pipe and a socket all
@@ -32,23 +33,26 @@ bool overlapped_once(void* h, void* buf, DWORD want, bool write,
                      DWORD* moved, DWORD* err) {
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (ev == nullptr) { *err = GetLastError(); return false; }
-    OVERLAPPED ov{};
-    // THE EVENT'S LOWEST BIT IS SET (0.24.1): a handle a queue's port completes transfers upon
-    // (src/event.cpp) would otherwise be sent this transfer's completion too, which no operation
-    // of the queue's is waiting for. The system ignores the bit where it reads the event.
-    ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
-    const BOOL immediate = write ? WriteFile(h, buf, want, moved, &ov)
-                                 : ReadFile(h, buf, want, moved, &ov);
-    bool ok = immediate != 0;
-    if (!ok) {
-        const DWORD e = GetLastError();
-        if (e == ERROR_IO_PENDING) {
-            ok = GetOverlappedResult(h, &ov, moved, TRUE) != 0;
-            if (!ok) *err = GetLastError();
-        } else {
-            *err = e;
+    bool ok = false;
+    do {
+        OVERLAPPED ov{};
+        // THE EVENT'S LOWEST BIT IS SET (0.24.1): a handle a queue's port completes transfers upon
+        // (src/event.cpp) would otherwise be sent this transfer's completion too, which no operation
+        // of the queue's is waiting for. The system ignores the bit where it reads the event.
+        ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<kal_uintptr>(ev) | 1u);
+        const BOOL immediate = write ? WriteFile(h, buf, want, moved, &ov)
+                                     : ReadFile(h, buf, want, moved, &ov);
+        ok = immediate != 0;
+        if (!ok) {
+            const DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) {
+                ok = GetOverlappedResult(h, &ov, moved, TRUE) != 0;
+                if (!ok) *err = GetLastError();
+            } else {
+                *err = e;
+            }
         }
-    }
+    } while (!ok && !write && *moved == 0 && okw::read_was_ended_by_another(h, *err));   // endpoint.h
     CloseHandle(ev);
     return ok;
 }
@@ -183,6 +187,7 @@ kal_intptr kal_stream_write(kal_stream s, const void* buf, kal_uintptr len) {
         return write_console(h, static_cast<const unsigned char*>(buf), len);
     const bool socket = okw::is_socket_handle(h);
     const bool own = own_transfer(h, socket);
+    const okw::waiting_inside here(h, okw::way::out, own && !socket);
     const auto* p = static_cast<const unsigned char*>(buf);
     kal_uintptr done = 0;
     while (done < len) {
@@ -218,6 +223,7 @@ kal_intptr kal_stream_read(kal_stream s, void* buf, kal_uintptr len) {
     DWORD got = 0;
     DWORD err = 0;
     const bool own = own_transfer(h, socket);
+    const okw::waiting_inside here(h, okw::way::in, own && !socket);
     const bool ok = own
         ? overlapped_once(h, buf, want, false, &got, &err)
         : read_once(h, buf, want, &got, &err);

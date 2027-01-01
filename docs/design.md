@@ -101,6 +101,37 @@ reach that. A directory put into a confined program is therefore given to its co
 the program, by a wait for that program's end, or by the next confined start. The top of a drive is given to nobody, and of
 a directory that a confined program sent on nothing more is said than that program had.
 
+**Its window station and desktop** (0.24.15). A container refuses no window: a confined program showed its windows on the
+person's desktop and found theirs there by a title. Each start is given a desktop of its own, and it is not in the
+station the person is at.
+
+| | the station | the desktop |
+|---|---|---|
+| which | the one this system names after the logon session; any program may make that one, and an administrator alone may name another | named as the start |
+| how many | one for all confined starts of a logon session | one for each start, for every program of its unit |
+| its list admits | the user, the system, and the capability every container of this implementation holds, with what the system gives a container on `WinSta0` | the user, the system and the start's identifier |
+| it goes | with its last handle and program | with the start's unit |
+
+`lpDesktop` names the two for the program, and what it starts is there with it. Windows, their titles and messages,
+hooks, global atoms and the clipboard are those of a station or a desktop, so each is apart from the person's; a
+confined program is refused the clipboard besides. Nothing is recorded, since nothing here outlasts the programs. The
+desktop is made by the station's handle (`NtUserCreateDesktopEx`): `CreateDesktopW` makes one in the calling
+program's own station, which would have to be changed for the moment, for every context of it. A system that makes no
+desktop refuses the start, so does a starter whose own unit is held off making one. A service is at the station of its
+logon session already: there the desktop alone is its start's own, and the clipboard is the container's to refuse. That
+station lets its service make desktops in it and list none (measured, the system's own account).
+
+**It is no boundary against a program that asks for the person's desktop.** The system's own lists of `WinSta0` and of
+its `Default` admit every container. A confined program that names `WinSta0\Default`, or `Default`, as the desktop of
+one it starts has it started there: it shows windows on the person's desktop and finds one of theirs by a title it
+knows, as every confined program did before. An entry that denies this implementation's capability, or the start's
+identifier, changes nothing; taking out the system's entry would take the desktop from every program of the person's
+that runs in a container; and a program at an integrity below low loads no `user32.dll` (all measured, Windows Server
+2025). The limits of its unit and its container hold it there.
+
+**Nobody sees a confined program's windows.** A box that waits for a person waits until the unit is ended. The
+interface has no word for a confined program that is to be seen.
+
 **What a confined program starts** is in the same container. Started with no grants of its own, it is given its
 starter's, at the same names and with the same rights: the volumes it would otherwise be given are ones it cannot open.
 
@@ -111,12 +142,11 @@ where the values leave it out, every start has the starter's.
 
 **Programs outside.** A confined program listed two programs, itself and the system's idle one, opened none outside,
 and was refused by every service tried that starts a program for whoever asks: the task scheduler, WMI from `wmic`,
-PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop:
-it reads nothing from the clipboard and puts nothing there, a message to a window outside is refused, a window outside yields neither its title nor
-its program, and an enumeration of windows gives none of another's. **A window is still found by its class or title**
-when both are known or guessed, **and Windows 11 lets it empty the clipboard**: what was there is gone, and it does not
-learn what that was. A window station of its own would hold that, and no window of a confined program would be seen. It puts no box on the person's desktop for a program that fails to start in it: the
-mode that fails such errors is set upon it before it runs.
+PowerShell and VBScript; held to nothing, each of them started one. Its unit has the job's limits upon the desktop as
+well: nothing of a window outside its unit is read or sent to, and the clipboard is neither read nor written. Those
+limits hold a program that went to the person's desktop (above); alone they left a window to be found by its class or
+title, and on Windows 11 the clipboard to be emptied. It puts no box on the person's desktop for a program that fails
+to start in it: the mode that fails such errors is set upon it before it runs.
 
 **Names.** In a container a pipe has a name only among its container's (`\\.\pipe\LOCAL\`), which is where the
 implementation makes its own. A listener of messages at a name in a directory admits the containers this
@@ -142,6 +172,7 @@ The layer above tells a person these.
 | `node` fails (`EPERM: lstat 'C:\'`) | where the starter is no administrator: the drive's top and the directory of the profiles cannot be opened to the way through |
 | `nul` cannot be opened by name (`>nul`) | on Windows Server, where the starter is no administrator |
 | a file is not read | it was moved into a grant while the program ran |
+| nothing it shows is seen | always: it has a desktop of its own |
 | settings and caches are the program's own, and go with it | `%TEMP%` and `%LOCALAPPDATA%` are the profile's; `HKEY_CURRENT_USER` is not written |
 
 A junction or a symbolic link within what a program is given is followed where it leads to something else it is given,
@@ -163,6 +194,11 @@ the first figure is until the start returned, the one in brackets until the prog
 Each file of a grant is given an entry and has it taken back, so the cost is in the number of files. Granting the
 directories of two installed tools, node and python, took 5 to 14 seconds the first time on a machine and about one
 second after.
+
+The desktop adds nothing that a start shows: making and closing one alone took 0.15 ms, and 200 starts on a desktop
+of their own, beside 200 on the starter's, had the same median to within 0.2 ms (17.0 and 8.2 ms, with and without a
+console of their own). Each takes 768 KB of this system's desktop heap in that station; 4,000 were made at once without
+a refusal (GitHub's runners, Windows Server 2025, an administrator's session and an ordinary user's).
 
 ## What this environment settles
 
@@ -268,8 +304,39 @@ The four that openkal 0.8 added and this implementation now provides:
 | --- | --- |
 | `openkal.net` | Winsock, started once at the first socket and never stopped. Every socket is made with `WSA_FLAG_OVERLAPPED`, and version 0.13 requires it: a synchronous socket shares one completion event between its two directions, so a read waiting in one thread held back a write from another on the same connection. The transfer operations issue `ReadFile`/`WriteFile` with an `OVERLAPPED` of their own and wait for it, so the two directions no longer contend for one event. A connection's stream placed in `kal_spawn_streams` reaches the started program as an overlapped handle: a program on this implementation transfers upon it correctly, and a program that issues synchronous `ReadFile`/`WriteFile` upon an inherited handle without an `OVERLAPPED` is outside what the system defines for a socket. A caller that starts such a program relays the connection through a channel (`kal_process_channel`) instead |
 | `openkal.datagram` | the same calls with `SOCK_DGRAM`, `WSASendTo`/`WSARecvFrom` with their own `OVERLAPPED` for the same reason. This system reports a truncated message as a **failure** where the other two truncate silently; the bytes that fit are delivered either way, and the interface says the excess is lost |
-| `openkal.timeout` | `WSAPoll`, which answers for sockets and for nothing else. A bounded read of a stream that is not a socket reports `kal_err_not_supported` — which the interface's own header anticipates in terms. `kal_timeout_wait_process` is the one operation of the interface this system provides **directly**, because a bounded wait upon an object is the primitive here |
+| `openkal.timeout` | A transfer with an `OVERLAPPED` of its own, cancelled at its bound ([below](#contexts-that-wait-for-one-thing)). A console is not bounded and reports `kal_err_not_supported` — which the interface's own header anticipates in terms. `kal_timeout_wait_process` is the one operation of the interface this system provides **directly**, because a bounded wait upon an object is the primitive here |
 | `openkal.exec` | `VirtualAlloc` writable, `VirtualProtect` executable, `FlushInstructionCache`. The third call is not optional and the other two systems' implementations do not need to make it explicit |
+
+## Contexts that wait for one thing
+
+A report of readiness is made to every context that waits for one thing, and what is there is had by one of them (clause 6.6).
+So a bounded transfer does not follow a report: it is issued, waited for no later than its bound, and cancelled then. A
+transfer that was done by the time it was cancelled says so, and what it took is its caller's.
+
+| Handle | What a bounded transfer is |
+|---|---|
+| a socket | `OVERLAPPED`; a send after `WSAPoll` has said there is room, of no more than 64 KiB |
+| an overlapped pipe (`kal_process_pipe`'s) | `OVERLAPPED`; a write of no more than the room the pipe states, or of one byte where it states none |
+| a synchronous pipe (another program's) | what `PeekNamedPipe` says is there, or the room, by one context at a time |
+| a listener | made with `FIONBIO`: it is this module's alone |
+| a file | the ordinary call |
+
+A call upon a synchronous handle makes every other call upon it wait behind it, an enquiry among them. So `kal_stream_read`
+and `kal_stream_write` say that they wait there, and whoever has a bound asks the handle nothing until none does.
+
+**One cancel takes the other reads of a stream socket with it.** This system ends every read that waits on a socket when
+one of them is cancelled (Windows Server 2025, 300 of 300; of a datagram socket, a pipe or a write beside it, none). What
+was ended so took nothing, and one that nobody asked to end is issued again: a blocking read, a bounded one within the
+rest of its bound, and one a queue submitted (`src/endpoint.h`).
+
+**What is not held.**
+
+- A synchronous pipe that states no room is full, or has a reader waiting with a buffer of the pipe's size. A byte is written:
+  the waiting reader takes it, and a full pipe waits for it past the bound.
+- Another program that transfers at the same end of a synchronous pipe can take what was seen.
+- Where a context writes without a bound while another writes within one, the room stated can be filled between the two calls,
+  and the cancelled write has put a part there that is not counted.
+- A console, and any other character device.
 
 ## The region a context stands on
 

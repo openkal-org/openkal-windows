@@ -2,6 +2,30 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.15 mends (openkal 0.27.9, clause 6.6)
+
+**Of several contexts that wait for one thing, each with a bound returns by it.** `kal_timeout_read`, `_write`, `_accept` and
+`_recv_from` waited for a report and then made the ordinary call, which waits: a second reader that was told of the same byte
+slept past its bound, without one. A bounded transfer is now issued with an `OVERLAPPED` of its own and cancelled when its
+bound is over (`src/without_waiting.cpp`); what it had done by then is returned. The
+[design notes](design.md#contexts-that-wait-for-one-thing) say how for each kind of handle, and where a bound cannot be held.
+
+- **A bounded write to a pipe returns by its bound.** It was made at once and waited for as long as nobody read.
+- **A queue's wait keeps its own bound** where another context had the message that was reported.
+- **One context at a time takes a message of a connection**: of several that received upon one, a message could be read by the
+  size of the one before it.
+- A listener does not wait (`FIONBIO`); `kal_conn_accept` waits for the report.
+- **One context's cancel ends no other's read of a stream socket** (`src/endpoint.h`). This system ends them all, and a
+  blocking read, a bounded or a queued one that nobody asked to end is issued again.
+- **Of several contexts that accept at one message listener, each has its own connector** (`src/channel.cpp`). Two were given
+  the same connection, or one of them an instance that nobody had connected to, by `kal_conn_accept` alone or beside a
+  queued accept.
+
+**A confined program is on a window station and a desktop of its own** (`src/confine.cpp`). It showed its windows on the
+person's desktop and found theirs by a title; its windows, their titles and messages, its hooks and its clipboard are now
+apart from the person's, and a box it shows is seen by nobody. A program that names the person's desktop for one it starts
+still reaches it; the [design notes](design.md#a-program-held-in-a-container) say what holds it there.
+
 ## What 0.24.14 adds (openkal 0.27.8)
 
 - **A confined program** (`KAL_SPAWN_CONFINE`, `src/confine.cpp`): made in an AppContainer of its own, with its grants and their

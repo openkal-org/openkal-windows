@@ -403,6 +403,35 @@ jobs:
           Get-Content "$at\out.txt", "$at\err.txt"
           if ($run.ExitCode -ne 0) { throw "the cases ended with $($run.ExitCode)" }
           if (-not (Select-String -Quiet 'ok +a_confined_program_has_what_it_is_given' "$at\out.txt")) { throw 'nothing was confined' }
+          # Its desktop, in a window station that an ordinary user may make only without a name.
+          $desk = Get-ChildItem target -Recurse -Filter a_confined_program_shows_on_a_desktop_of_its_own.exe | Select-Object -First 1
+          Copy-Item $desk.FullName "$at\desk.exe"
+          $run = Start-Process "$at\desk.exe" -Credential $as -LoadUserProfile -UseNewEnvironment -WorkingDirectory $at -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput "$at\desk.txt" -RedirectStandardError "$at\desk-err.txt"
+          Get-Content "$at\desk.txt", "$at\desk-err.txt"
+          if ($run.ExitCode -ne 0) { throw "the desktop cases ended with $($run.ExitCode)" }
+          if (-not (Select-String -Quiet 'ok +what_a_confined_program_shows' "$at\desk.txt")) { throw 'no desktop was examined' }
+
+      # A service has a window station of its own logon already, in the session where nobody sits: a confined program
+      # of its is given a desktop there. The system's own account, by a scheduled task.
+      - name: A service's program is confined on a desktop of its own
+        if: ${{ !cancelled() && matrix.target == '' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $desk = Get-ChildItem target -Recurse -Filter a_confined_program_shows_on_a_desktop_of_its_own.exe | Select-Object -First 1
+          $at = 'C:\Users\Public\openkal-service'
+          New-Item -ItemType Directory -Force $at | Out-Null
+          Copy-Item $desk.FullName "$at\desk.exe"
+          Set-Content "$at\run.cmd" "@cd /d $at`r`n@desk.exe > out.txt 2>&1`r`n@echo %errorlevel% > code.txt"
+          schtasks /create /tn openkal-desk /tr "$at\run.cmd" /sc once /st 23:59 /ru SYSTEM /f | Out-Null
+          schtasks /run /tn openkal-desk | Out-Null
+          for ($i = 0; $i -lt 300 -and -not (Test-Path "$at\code.txt"); $i++) { Start-Sleep 2 }
+          schtasks /delete /tn openkal-desk /f | Out-Null
+          Get-Content "$at\out.txt"
+          if ((Get-Content "$at\code.txt" -Raw).Trim() -ne '0') { throw 'the desktop cases failed in a service session' }
+          if (-not (Select-String -Quiet 'ok +what_a_confined_program_shows' "$at\out.txt")) { throw 'no desktop was examined' }
 
       # A volume that records no access lists is open to every container, so nothing is confined beside one.
       - name: Nothing is confined beside a FAT32 volume
