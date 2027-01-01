@@ -117,7 +117,9 @@ hooks, global atoms and the clipboard are those of a station or a desktop, so ea
 confined program is refused the clipboard besides. Nothing is recorded, since nothing here outlasts the programs. The
 desktop is made by the station's handle (`NtUserCreateDesktopEx`): `CreateDesktopW` makes one in the calling
 program's own station, which would have to be changed for the moment, for every context of it. A system that makes no
-desktop refuses the start, so does a starter whose own unit is held off making one.
+desktop refuses the start, so does a starter whose own unit is held off making one. A service is at the station of its
+logon session already: there the desktop alone is its start's own, and the clipboard is the container's to refuse. That
+station lets its service make desktops in it and list none (measured, the system's own account).
 
 **It is no boundary against a program that asks for the person's desktop.** The system's own lists of `WinSta0` and of
 its `Default` admit every container. A confined program that names `WinSta0\Default`, or `Default`, as the desktop of
@@ -192,6 +194,11 @@ the first figure is until the start returned, the one in brackets until the prog
 Each file of a grant is given an entry and has it taken back, so the cost is in the number of files. Granting the
 directories of two installed tools, node and python, took 5 to 14 seconds the first time on a machine and about one
 second after.
+
+The desktop adds nothing that a start shows: making and closing one alone took 0.15 ms, and 200 starts on a desktop
+of their own, beside 200 on the starter's, had the same median to within 0.2 ms (17.0 and 8.2 ms, with and without a
+console of their own). Each takes 768 KB of this system's desktop heap in that station; 4,000 were made at once without
+a refusal (GitHub's runners, Windows Server 2025, an administrator's session and an ordinary user's).
 
 ## What this environment settles
 
