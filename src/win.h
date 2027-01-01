@@ -78,12 +78,13 @@ using okw_u32  = unsigned int;
 extern "C" long long _InterlockedExchange64(volatile long long*, long long);
 extern "C" long long _InterlockedExchangeAdd64(volatile long long*, long long);
 extern "C" long long _InterlockedOr64(volatile long long*, long long);
+extern "C" long long _InterlockedCompareExchange64(volatile long long*, long long, long long);
 extern "C" long _InterlockedIncrement(volatile long*);
 extern "C" long _InterlockedOr(volatile long*, long);
 extern "C" long _InterlockedExchange(volatile long*, long);
 extern "C" long _InterlockedExchangeAdd(volatile long*, long);
 #pragma intrinsic(_InterlockedExchange64, _InterlockedExchangeAdd64, _InterlockedOr64, _InterlockedIncrement, _InterlockedOr)
-#pragma intrinsic(_InterlockedExchange, _InterlockedExchangeAdd)
+#pragma intrinsic(_InterlockedExchange, _InterlockedExchangeAdd, _InterlockedCompareExchange64)
 namespace okw::atomic {
 inline long increment(volatile long* p) { return _InterlockedIncrement(p); }
 inline long load(volatile long* p) { return _InterlockedOr(p, 0); }
