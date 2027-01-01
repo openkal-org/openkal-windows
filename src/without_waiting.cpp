@@ -66,22 +66,22 @@ bool asynchronous(HANDLE h) {
 waiting_inside::waiting_inside(HANDLE h, way w, bool pipe) : h_(h), way_(w) {
     if (!pipe || !placed(h) || asynchronous(h)) return;
     said_ = true;
-    __atomic_add_fetch(inside(h_, way_), 1, __ATOMIC_SEQ_CST);
+    atomic::add_in_order(inside(h_, way_), 1);
     // The turn is held over calls that do not wait.
-    for (unsigned n = 0; n < 1000 && __atomic_load_n(claimed(h_, way_), __ATOMIC_SEQ_CST) != 0; ++n) Sleep(n < 100 ? 0 : 1);
+    for (unsigned n = 0; n < 1000 && atomic::load_in_order(claimed(h_, way_)) != 0; ++n) Sleep(n < 100 ? 0 : 1);
 }
 waiting_inside::~waiting_inside() {
-    if (said_) __atomic_sub_fetch(inside(h_, way_), 1, __ATOMIC_SEQ_CST);
+    if (said_) atomic::add_in_order(inside(h_, way_), -1);
 }
 
-bool claim_alone(HANDLE h, way w) { return !placed(h) || __atomic_exchange_n(claimed(h, w), 1, __ATOMIC_SEQ_CST) == 0; }
+bool claim_alone(HANDLE h, way w) { return !placed(h) || atomic::exchange_in_order(claimed(h, w), 1) == 0; }
 void unclaim(HANDLE h, way w) {
-    if (placed(h)) __atomic_store_n(claimed(h, w), 0, __ATOMIC_SEQ_CST);
+    if (placed(h)) (void)atomic::exchange_in_order(claimed(h, w), 0);
 }
 bool claim(HANDLE h, way w) {
     if (!placed(h)) return true;
     if (!claim_alone(h, w)) return false;
-    if (__atomic_load_n(inside(h, w), __ATOMIC_SEQ_CST) == 0) return true;
+    if (atomic::load_in_order(inside(h, w)) == 0) return true;
     unclaim(h, w);
     return false;
 }

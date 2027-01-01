@@ -80,7 +80,10 @@ extern "C" long long _InterlockedExchangeAdd64(volatile long long*, long long);
 extern "C" long long _InterlockedOr64(volatile long long*, long long);
 extern "C" long _InterlockedIncrement(volatile long*);
 extern "C" long _InterlockedOr(volatile long*, long);
+extern "C" long _InterlockedExchange(volatile long*, long);
+extern "C" long _InterlockedExchangeAdd(volatile long*, long);
 #pragma intrinsic(_InterlockedExchange64, _InterlockedExchangeAdd64, _InterlockedOr64, _InterlockedIncrement, _InterlockedOr)
+#pragma intrinsic(_InterlockedExchange, _InterlockedExchangeAdd)
 namespace okw::atomic {
 inline long increment(volatile long* p) { return _InterlockedIncrement(p); }
 inline long load(volatile long* p) { return _InterlockedOr(p, 0); }
@@ -89,6 +92,10 @@ inline long long fetch_add(volatile long long* p, long long v) { return _Interlo
 inline long long load(volatile long long* p) { return _InterlockedOr64(p, 0); }
 inline void store(volatile long long* p, long long v) { (void)_InterlockedExchange64(p, v); }
 inline long long fetch_or(volatile long long* p, long long v) { return _InterlockedOr64(p, v); }
+// In one order for all contexts: of two that each write their word and then read the other's, one sees the other's.
+inline long exchange_in_order(volatile long* p, long v) { return _InterlockedExchange(p, v); }
+inline void add_in_order(volatile long* p, long v) { (void)_InterlockedExchangeAdd(p, v); }
+inline long load_in_order(volatile long* p) { return _InterlockedOr(p, 0); }
 }  // namespace okw::atomic
 #else
 namespace okw::atomic {
@@ -99,6 +106,10 @@ inline long long fetch_add(volatile long long* p, long long v) { return __atomic
 inline long long load(volatile long long* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 inline void store(volatile long long* p, long long v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 inline long long fetch_or(volatile long long* p, long long v) { return __atomic_fetch_or(p, v, __ATOMIC_ACQ_REL); }
+// In one order for all contexts: of two that each write their word and then read the other's, one sees the other's.
+inline long exchange_in_order(volatile long* p, long v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+inline void add_in_order(volatile long* p, long v) { (void)__atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
+inline long load_in_order(volatile long* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 }  // namespace okw::atomic
 #endif
 
