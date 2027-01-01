@@ -101,7 +101,8 @@ std::string where_this_is() { return name_of(os().station_of_this()) + "\\" + na
 
 // Whether the station has a desktop of that name. In the station this program is at it is asked for by its name: a
 // service's own does not let even its service list its desktops (measured). In another it is looked for in the list,
-// and where there is no list the question has no answer.
+// and a station that has gone with its last handle and program has none; where there is no list otherwise, the
+// question has no answer.
 enum class there { yes, no, unknown };
 there desktop_in(const std::string& station, const std::string& desktop) {
     if (station == name_of(os().station_of_this())) {
@@ -110,7 +111,7 @@ there desktop_in(const std::string& station, const std::string& desktop) {
         return GetLastError() == 2 /* ERROR_FILE_NOT_FOUND */ ? there::no : there::yes;
     }
     const HANDLE s = os().open_station(wide(station).c_str(), FALSE, 0x0001u /* WINSTA_ENUMDESKTOPS */);
-    if (!s) return there::unknown;
+    if (!s) return GetLastError() == 2 /* ERROR_FILE_NOT_FOUND */ ? there::no : there::unknown;
     std::set<std::string> all;
     const BOOL listed = os().enum_desktops(s, [](LPWSTR name, long long into) -> BOOL {
         reinterpret_cast<std::set<std::string>*>(into)->insert(narrow(name));
