@@ -37,6 +37,8 @@ inline constexpr kal_uintptr kMaxGrants = 128;
 // event.cpp: a source released cancels what is submitted upon it, in every queue. `h' is the system's handle of a
 // stream, a file, a connection or a listener; for a program and a directory `word' is the caller's.
 void event_forget(kal_uintptr kind, kal_uintptr word, void* h);
+// A handle that a queue may have listened upon and that is now a connection of the caller's: with no queue.
+void event_unjoin(void* h);
 
 // observe.cpp: the calling context keeps enough of its stack for an exhausted one to be reported.
 void keep_stack_for_a_report();
@@ -97,7 +99,11 @@ void okw_channel_discard(okw_outgoing* out, bool sent);
 void* okw_channel_waiting(kal_listener l);
 void* okw_channel_ready(kal_listener l);
 bool okw_channel_connected(okw_u32 error);
-int okw_channel_accepted(kal_listener l, kal_conn* out);
+// A listen upon `instance' with `overlapped', issued while it is still the one that waits: false where another context
+// had it. `turn' names the instance for the take; `error' is the system's word, 0 where it was done at once.
+bool okw_channel_listen(kal_listener l, void* instance, void* overlapped, kal_u64* turn, okw_u32* error);
+// The instance `turn' names, taken as a connection; kal_err_again where another context took it.
+int okw_channel_accepted(kal_listener l, kal_u64 turn, kal_conn* out);
 kal_stream okw_channel_stream(kal_conn c);
 int okw_channel_limits(kal_uintptr* bytes, kal_uintptr* handles);
 int okw_channel_adopt(kal_stream s, kal_conn* out);

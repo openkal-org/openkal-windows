@@ -722,9 +722,15 @@ constexpr kal_uintptr kKeyLength = 32;   // the pipe's name after its prefix: 16
 constexpr wchar_t kRendezvous[] = L"\\\\.\\pipe\\openkal-rendezvous-";
 constexpr wchar_t kContainedRendezvous[] = L"\\\\.\\pipe\\LOCAL\\openkal-rendezvous-";   // among a container's own
 
+// SEVERAL CONTEXTS MAY ACCEPT AT ONE LISTENER, by the call and through queues. Each listens upon the instance that
+// waits, and a connector completes every listen upon it: it is had by the first that takes the instance, which makes
+// the next, and the others listen upon that one. `turn' counts the instances that were taken, so that a listen is
+// known to be one upon an instance that is gone; a handle's value says nothing of that.
 struct listener_state {
     wchar_t name[96];
     HANDLE waiting;
+    SRWLOCK_ lock;
+    kal_u64 turn;
 };
 
 void rendezvous_name(const char* key, wchar_t* out, bool contained) {
@@ -751,6 +757,14 @@ HANDLE instance(const wchar_t* name, bool first) {
                             PIPE_UNLIMITED_INSTANCES, kBuffer, kBuffer, 0, who.attributes());
 }
 
+// The instance the next connector takes, made here where there was no room for it when the last one was taken. The
+// caller holds the listener's lock.
+HANDLE next_instance(listener_state& l) {
+    if (l.waiting == nullptr) l.waiting = instance(l.name, false);
+    if (l.waiting == INVALID_HANDLE_VALUE) l.waiting = nullptr;
+    return l.waiting;
+}
+
 }  // namespace
 
 extern "C" {
@@ -769,6 +783,8 @@ int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_l
     auto* l = static_cast<listener_state*>(kal_alloc(sizeof(listener_state), alignof(listener_state)));
     if (l == nullptr) return kal_err_no_memory;
     rendezvous_name(key, l->name, okw::confine::inside_a_container());
+    l->lock = SRWLOCK_{};
+    l->turn = 0;
     l->waiting = instance(l->name, true);
     if (l->waiting == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
@@ -796,12 +812,30 @@ int okw_channel_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_l
 int okw_channel_accept(kal_listener lh, kal_conn* out) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
     if (l == nullptr || out == nullptr) return kal_err_invalid;
-    if (okw_channel_ready(lh) == nullptr) return kal_err_io;
-    transfers one(l->waiting);
-    if (one.event == nullptr) return kal_err_no_memory;
-    if (const DWORD e = one.outcome(ConnectNamedPipe(l->waiting, one.next())); e != 0 && !okw_channel_connected(e))
-        return okw::translate_win32(e);
-    return okw_channel_accepted(lh, out);
+    for (;;) {
+        void* const next = okw_channel_ready(lh);
+        if (next == nullptr) return kal_err_io;
+        transfers one(static_cast<HANDLE>(next));
+        if (one.event == nullptr) return kal_err_no_memory;
+        kal_u64 turn = 0;
+        okw_u32 e = 0;
+        if (!okw_channel_listen(lh, next, one.next(), &turn, &e)) continue;
+        if (e == ERROR_IO_PENDING)
+            e = GetOverlappedResult(one.pipe, &one.ov, &one.moved, TRUE) ? 0 : GetLastError();
+        if (e != 0 && !okw_channel_connected(e)) {
+            // A failure of the listener's, unless the instance is another's by now.
+            AcquireSRWLockExclusive(&l->lock);
+            const bool still = l->turn == turn;
+            ReleaseSRWLockExclusive(&l->lock);
+            if (still) return okw::translate_win32(e);
+            continue;
+        }
+        const int rc = okw_channel_accepted(lh, turn, out);
+        if (rc == kal_err_again) continue;
+        // A queue's accept may have listened upon this instance too: it is the caller's now, and with no queue.
+        if (rc == kal_ok) okw::event_unjoin(next);
+        return rc;
+    }
 }
 
 // A connector that came before the accept is connected already; one that came and went is too, and its end
@@ -810,25 +844,48 @@ bool okw_channel_connected(okw_u32 e) { return e == ERROR_PIPE_CONNECTED || e ==
 
 void* okw_channel_waiting(kal_listener lh) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
-    return l == nullptr ? nullptr : l->waiting;
+    if (l == nullptr) return nullptr;
+    AcquireSRWLockExclusive(&l->lock);
+    void* const h = l->waiting;
+    ReleaseSRWLockExclusive(&l->lock);
+    return h;
 }
 
-// The instance the next connector takes, made here where there was no room for it when the last one was taken.
 void* okw_channel_ready(kal_listener lh) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
     if (l == nullptr) return nullptr;
-    if (l->waiting == nullptr) l->waiting = instance(l->name, false);
-    if (l->waiting == INVALID_HANDLE_VALUE) l->waiting = nullptr;
-    return l->waiting;
+    AcquireSRWLockExclusive(&l->lock);
+    void* const h = next_instance(*l);
+    ReleaseSRWLockExclusive(&l->lock);
+    return h;
 }
 
-int okw_channel_accepted(kal_listener lh, kal_conn* out) {
+bool okw_channel_listen(kal_listener lh, void* expected, void* overlapped, kal_u64* turn, okw_u32* error) {
     auto* l = reinterpret_cast<listener_state*>(lh.h);
+    AcquireSRWLockExclusive(&l->lock);
+    const bool waits = expected != nullptr && l->waiting == expected;
+    if (waits) {
+        *turn = l->turn;
+        *error = ConnectNamedPipe(l->waiting, static_cast<OVERLAPPED*>(overlapped)) ? 0 : GetLastError();
+    }
+    ReleaseSRWLockExclusive(&l->lock);
+    return waits;
+}
+
+int okw_channel_accepted(kal_listener lh, kal_u64 turn, kal_conn* out) {
+    auto* l = reinterpret_cast<listener_state*>(lh.h);
+    AcquireSRWLockExclusive(&l->lock);
+    if (l->turn != turn || l->waiting == nullptr) {   // another context had it
+        ReleaseSRWLockExclusive(&l->lock);
+        return kal_err_again;
+    }
     HANDLE accepted = l->waiting;
     // The next, before this one is handed over: while it is made, a connector
     // finds the pipe busy and waits rather than finding no pipe.
     l->waiting = nullptr;
-    okw_channel_ready(lh);
+    ++l->turn;
+    next_instance(*l);
+    ReleaseSRWLockExclusive(&l->lock);
     *out = kal_conn{ okw::pack(accepted) };
     if (out->h == 0) {
         CloseHandle(accepted);
