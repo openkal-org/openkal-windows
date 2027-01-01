@@ -1,5 +1,6 @@
 #include "win.h"
 #include "internal.h"
+#include "interface.h"
 #include <openkal/task.h>
 #include <openkal/time.h>
 #include <openkal/memory.h>
@@ -14,6 +15,8 @@
 // second environment offers the same operation, under a different name and
 // with no shared ancestry, is evidence that the primitive is the shape of the
 // thing rather than the shape of one kernel.
+
+namespace okw { bool interrupts(); }    // interrupt.cpp
 
 namespace {
 
@@ -201,7 +204,8 @@ int kal_task_wake(const kal_u32* word, kal_uintptr count, kal_uintptr* woken) {
 kal_uintptr okw_task_props(void) { return
     KAL_TASK_PROP_PREEMPTIVE | KAL_TASK_PROP_PARALLEL
   | KAL_TASK_PROP_WAIT_TIMEOUT | KAL_TASK_PROP_THREAD_LOCAL
-  | KAL_TASK_PROP_PRIORITY; }
+  | KAL_TASK_PROP_PRIORITY
+  | (okw::interrupts() ? KAL_TASK_PROP_INTERRUPT : 0u); }
 
 // THE PHYSICAL CORES BENEATH THE PROCESSORS THIS PROGRAM MAY RUN ON. The system
 // lists each core with the processors of it (RelationProcessorCore); a core
