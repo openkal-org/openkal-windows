@@ -78,6 +78,15 @@ bool bad(SOCKET s) { return s == INVALID_SOCKET; }
 
 okw::network_calls* net() { return okw::net_or_null(); }
 
+// A LISTENER DOES NOT WAIT (FIONBIO, of a socket that is this module's alone): several contexts may be told of
+// one connector, and whoever finds it gone waits for the next report. What is accepted waits as a connection
+// does.
+bool blocking(okw::network_calls* n, SOCKET s, bool blocks) {
+    unsigned long not_now = blocks ? 0 : 1;
+    DWORD got = 0;
+    return n->ioctl(s, 0x8004667Eu /* FIONBIO */, &not_now, sizeof not_now, nullptr, 0, &got, nullptr, nullptr) == 0;
+}
+
 SOCKET make(int family, int type, int protocol) {
     auto* n = net();
     return n ? n->socket(family, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED_)
@@ -177,7 +186,7 @@ int listen_at(kal_dir base, const char* name, kal_uintptr len, kal_uintptr& out)
     if (n == nullptr) return kal_err_io;
     const SOCKET s = make(1 /* AF_UNIX */, SOCK_STREAM_, 0);
     if (bad(s)) return okw::last_socket_error();
-    if (n->bind(s, reinterpret_cast<const ksockaddr_storage*>(&at.addr), at.len) != 0 || n->listen(s, 128) != 0) {
+    if (n->bind(s, reinterpret_cast<const ksockaddr_storage*>(&at.addr), at.len) != 0 || n->listen(s, 128) != 0 || !blocking(n, s, false)) {
         const int e = okw::last_socket_error();
         n->close(s);
         return e;
@@ -300,7 +309,7 @@ int okw_net_listen(const kal_endpoint* local, kal_listener* out) {
 
     // The backlog the system is asked for. A number rather than a name, because
     // this interface does not expose one and a caller has no way to state it.
-    if (n->listen(s, 128) != 0) {
+    if (n->listen(s, 128) != 0 || !blocking(n, s, false)) {
         const int e = okw::last_socket_error();
         n->close(s);
         return e;
@@ -311,7 +320,7 @@ int okw_net_listen(const kal_endpoint* local, kal_listener* out) {
     return kal_ok;
 }
 
-int okw_net_accept(kal_listener l, kal_conn* out) {
+int okw_net_accept_now(kal_listener l, kal_conn* out) {
     if (out == nullptr) return kal_err_invalid;
     const SOCKET s = socket_of(l);
     if (bad(s)) return kal_err_invalid;
@@ -319,7 +328,8 @@ int okw_net_accept(kal_listener l, kal_conn* out) {
     if (n == nullptr) return kal_err_io;
 
     const SOCKET c = n->accept(s, nullptr, nullptr);
-    if (bad(c)) return okw::last_socket_error();
+    if (bad(c)) return n->last_error() == okw::WSAEWOULDBLOCK ? kal_err_again : okw::last_socket_error();
+    if (!blocking(n, c, true)) { const int e = okw::last_socket_error(); n->close(c); return e; }
 
     // A CONNECTION INHERITS THE LISTENER'S PROPERTIES. The listener is made
     // overlapped, and an accepted connection is overlapped too --- which is what
@@ -327,6 +337,17 @@ int okw_net_accept(kal_listener l, kal_conn* out) {
     out->h = okw::pack_socket(c);
     if (out->h == 0) { n->close(c); return kal_err_no_memory; }
     return kal_ok;
+}
+
+int okw_net_accept(kal_listener l, kal_conn* out) {
+    for (unsigned missed = 0;;) {
+        const int e = okw_net_accept_now(l, out);
+        if (e != kal_err_again) return e;
+        auto* n = net();
+        WSAPOLLFD_ p{ socket_of(l), POLLRDNORM_, 0 };
+        if (n->poll(&p, 1, -1) < 0) return okw::last_socket_error();
+        if (++missed > 3) Sleep(1);
+    }
 }
 
 kal_stream okw_net_stream(kal_conn c) {

@@ -115,12 +115,14 @@ int kal_conn_send(kal_conn l, const kal_message* m, kal_uintptr* sent) {
     return kal_ok;
 }
 
-int kal_conn_recv(kal_conn l, kal_message* m) {
+int kal_conn_recv(kal_conn l, kal_message* m) { return okw_conn_recv(l, m, true); }
+
+int okw_conn_recv(kal_conn l, kal_message* m, bool wait) {
     if (m == nullptr || m->size < sizeof(kal_message)) return kal_err_invalid;
     kal_uintptr got = 0, count = 0;
     int e;
     if (okw::message_conn(l.h)) {
-        e = okw_channel_receive(kal_conn{ okw::conn_word(l.h) }, m->bytes, m->len, &got, m->handles, m->count, &count);
+        e = okw_channel_receive(kal_conn{ okw::conn_word(l.h) }, m->bytes, m->len, &got, m->handles, m->count, &count, wait);
     } else {
         const kal_intptr n = kal_stream_read(okw_net_stream(l), m->bytes, m->len);
         e = n < 0 ? static_cast<int>(-n) : kal_ok;

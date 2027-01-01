@@ -1,5 +1,6 @@
 #include "win.h"
 #include "endpoint.h"
+#include "without_waiting.h"
 #include <openkal/stream.h>
 
 // The transfer operations of openkal.stream. A file, a pipe and a socket all
@@ -183,6 +184,7 @@ kal_intptr kal_stream_write(kal_stream s, const void* buf, kal_uintptr len) {
         return write_console(h, static_cast<const unsigned char*>(buf), len);
     const bool socket = okw::is_socket_handle(h);
     const bool own = own_transfer(h, socket);
+    const okw::waiting_inside here(h, okw::way::out, own && !socket);
     const auto* p = static_cast<const unsigned char*>(buf);
     kal_uintptr done = 0;
     while (done < len) {
@@ -218,6 +220,7 @@ kal_intptr kal_stream_read(kal_stream s, void* buf, kal_uintptr len) {
     DWORD got = 0;
     DWORD err = 0;
     const bool own = own_transfer(h, socket);
+    const okw::waiting_inside here(h, okw::way::in, own && !socket);
     const bool ok = own
         ? overlapped_once(h, buf, want, false, &got, &err)
         : read_once(h, buf, want, &got, &err);

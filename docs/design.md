@@ -268,8 +268,34 @@ The four that openkal 0.8 added and this implementation now provides:
 | --- | --- |
 | `openkal.net` | Winsock, started once at the first socket and never stopped. Every socket is made with `WSA_FLAG_OVERLAPPED`, and version 0.13 requires it: a synchronous socket shares one completion event between its two directions, so a read waiting in one thread held back a write from another on the same connection. The transfer operations issue `ReadFile`/`WriteFile` with an `OVERLAPPED` of their own and wait for it, so the two directions no longer contend for one event. A connection's stream placed in `kal_spawn_streams` reaches the started program as an overlapped handle: a program on this implementation transfers upon it correctly, and a program that issues synchronous `ReadFile`/`WriteFile` upon an inherited handle without an `OVERLAPPED` is outside what the system defines for a socket. A caller that starts such a program relays the connection through a channel (`kal_process_channel`) instead |
 | `openkal.datagram` | the same calls with `SOCK_DGRAM`, `WSASendTo`/`WSARecvFrom` with their own `OVERLAPPED` for the same reason. This system reports a truncated message as a **failure** where the other two truncate silently; the bytes that fit are delivered either way, and the interface says the excess is lost |
-| `openkal.timeout` | `WSAPoll`, which answers for sockets and for nothing else. A bounded read of a stream that is not a socket reports `kal_err_not_supported` — which the interface's own header anticipates in terms. `kal_timeout_wait_process` is the one operation of the interface this system provides **directly**, because a bounded wait upon an object is the primitive here |
+| `openkal.timeout` | A transfer with an `OVERLAPPED` of its own, cancelled at its bound ([below](#contexts-that-wait-for-one-thing)). A console is not bounded and reports `kal_err_not_supported` — which the interface's own header anticipates in terms. `kal_timeout_wait_process` is the one operation of the interface this system provides **directly**, because a bounded wait upon an object is the primitive here |
 | `openkal.exec` | `VirtualAlloc` writable, `VirtualProtect` executable, `FlushInstructionCache`. The third call is not optional and the other two systems' implementations do not need to make it explicit |
+
+## Contexts that wait for one thing
+
+A report of readiness is made to every context that waits for one thing, and what is there is had by one of them (clause 6.6).
+So a bounded transfer does not follow a report: it is issued, waited for no later than its bound, and cancelled then. A
+transfer that was done by the time it was cancelled says so, and what it took is its caller's.
+
+| Handle | What a bounded transfer is |
+|---|---|
+| a socket | `OVERLAPPED`; a send after `WSAPoll` has said there is room, of no more than 64 KiB |
+| an overlapped pipe (`kal_process_pipe`'s) | `OVERLAPPED`; a write of no more than the room the pipe states, or of one byte where it states none |
+| a synchronous pipe (another program's) | what `PeekNamedPipe` says is there, or the room, by one context at a time |
+| a listener | made with `FIONBIO`: it is this module's alone |
+| a file | the ordinary call |
+
+A call upon a synchronous handle makes every other call upon it wait behind it, an enquiry among them. So `kal_stream_read`
+and `kal_stream_write` say that they wait there, and whoever has a bound asks the handle nothing until none does.
+
+**What is not held.**
+
+- A synchronous pipe that states no room is full, or has a reader waiting with a buffer of the pipe's size. A byte is written:
+  the waiting reader takes it, and a full pipe waits for it past the bound.
+- Another program that transfers at the same end of a synchronous pipe can take what was seen.
+- Where a context writes without a bound while another writes within one, the room stated can be filled between the two calls,
+  and the cancelled write has put a part there that is not counted.
+- A console, and any other character device.
 
 ## The region a context stands on
 

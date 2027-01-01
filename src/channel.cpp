@@ -50,6 +50,7 @@
 #include "rights.h"
 #include "lent.h"
 #include "confine.h"
+#include "without_waiting.h"
 #include <openkal/conn.h>
 #include <openkal/fs.h>
 #include <openkal/memory.h>
@@ -78,7 +79,7 @@ kal_u64 get_u64(const unsigned char* p) { kal_u64 v = 0; for (int i = 7; i >= 0;
 struct held_bytes {
     unsigned char* at;
     kal_uintptr    size;
-    explicit held_bytes(kal_uintptr n) : at(static_cast<unsigned char*>(kal_alloc(n, 8))), size(n) {}
+    held_bytes() : at(nullptr), size(0) {}
     ~held_bytes() { if (at) kal_free(at, size, 8); }
     held_bytes(const held_bytes&) = delete;
     held_bytes& operator=(const held_bytes&) = delete;
@@ -561,7 +562,7 @@ int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len,
 }
 
 int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* len,
-                        kal_handle* handles, kal_uintptr slots, kal_uintptr* count) {
+                        kal_handle* handles, kal_uintptr slots, kal_uintptr* count, bool wait) {
     HANDLE pipe = static_cast<HANDLE>(okw::unpack(c.h));
     if (!pipe || len == nullptr || count == nullptr || (room > 0 && bytes == nullptr)
         || (slots > 0 && handles == nullptr))
@@ -569,23 +570,45 @@ int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* 
     // Wait for a message without taking any of it.
     transfers one(pipe);
     if (one.event == nullptr) return kal_err_no_memory;
+    held_bytes message;
+    // THE WAIT, THE LOOK AND THE TAKING ARE THREE CALLS, AND SEVERAL CONTEXTS MAY WAIT (openkal 0.27.9). One message
+    // completes the wait of each of them, and the next one has its own size and handles. So one context of this
+    // program at a time looks at what is there and takes it, and only what is there is read, which does not wait;
+    // another program that holds the same end of the connection is not held off.
+    struct turn {
+        HANDLE pipe;
+        bool mine = true;
+        explicit turn(HANDLE p) : pipe(p) { for (unsigned n = 0; !okw::claim_alone(pipe, okw::way::in); ++n) Sleep(n < 100 ? 0 : 1); }
+        void end() { if (mine) okw::unclaim(pipe, okw::way::in); mine = false; }
+        ~turn() { end(); }
+    };
     unsigned char none[1];
-    if (const DWORD e = one.outcome(ReadFile(pipe, none, 0, &one.moved, one.next())); e != 0 && e != ERROR_MORE_DATA)
-        return okw::translate_win32(e);
     unsigned char first[kHead];
     DWORD peeked = 0, available = 0, left = 0;
-    if (!PeekNamedPipe(pipe, first, sizeof first, &peeked, &available, &left)) return okw::translate_win32(GetLastError());
-    if (peeked < kHead) return kal_err_io;
-    const DWORD total = peeked + left;
-    if (total > kBuffer || !sized(first, total, len, count)) return kal_err_io;
-    if (*len > room || *count > slots) return kal_err_no_space;
+    for (;;) {
+        if (wait) {
+            if (const DWORD e = one.outcome(ReadFile(pipe, none, 0, &one.moved, one.next())); e != 0 && e != ERROR_MORE_DATA)
+                return okw::translate_win32(e);
+        }
+        turn taking(pipe);
+        if (!PeekNamedPipe(pipe, first, sizeof first, &peeked, &available, &left)) return okw::translate_win32(GetLastError());
+        if (peeked == 0 && available == 0) {   // another context had it
+            if (wait) continue;
+            return kal_err_again;
+        }
+        if (peeked < kHead) return kal_err_io;
+        const DWORD total = peeked + left;
+        if (total > kBuffer || !sized(first, total, len, count)) return kal_err_io;
+        if (*len > room || *count > slots) return kal_err_no_space;
 
-    // Taken, in one read. Another message is there where its sender withdrew the one asked about; it is received
-    // as well, unless the caller has no room for it: it cannot be put back, and the connection has failed.
-    held_bytes message(total);
-    if (message.at == nullptr) return kal_err_no_memory;
-    if (const DWORD e = one.outcome(ReadFile(pipe, message.at, total, &one.moved, one.next())); e != 0)
-        return e == ERROR_MORE_DATA ? kal_err_io : okw::translate_win32(e);
+        // Taken, in one read. Another message is there where its sender withdrew the one asked about; it is received
+        // as well, unless the caller has no room for it: it cannot be put back, and the connection has failed.
+        if ((message.at = static_cast<unsigned char*>(kal_alloc(total, 8))) == nullptr) return kal_err_no_memory;
+        message.size = total;
+        if (const DWORD e = one.outcome(ReadFile(pipe, message.at, total, &one.moved, one.next())); e != 0)
+            return e == ERROR_MORE_DATA ? kal_err_io : okw::translate_win32(e);
+        break;
+    }
     if (one.moved < kHead || !sized(message.at, one.moved, len, count) || *len > room || *count > slots) return kal_err_io;
     const unsigned char* head = message.at;
     const kal_uintptr n = *count;

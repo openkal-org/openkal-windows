@@ -1,6 +1,7 @@
 #include "win.h"
 #include "internal.h"
 #include "endpoint.h"
+#include "without_waiting.h"
 #include <openkal/datagram.h>
 
 // openkal.datagram upon this system's network interface.
@@ -45,8 +46,11 @@ constexpr kal_uintptr kMaxOne = 0x7fffffffu;
 // measurement, and reporting `ERROR_MORE_DATA' unnormalised left the
 // truncation this interface is required to report as a success reported as an
 // unrecognised failure instead.
+// A receive with a bound (`until', 0: none) is cancelled when it is over, and `expired' is then set
+// (without_waiting.h); what had arrived by then is the caller's.
 bool overlapped_once(SOCKET s, bool send, WSABUF_& wsabuf, DWORD flags,
-                     void* addr, int* addrlen, DWORD* moved, int* err) {
+                     void* addr, int* addrlen, DWORD* moved, int* err,
+                     kal_u64 until = 0, bool* expired = nullptr) {
     auto* n = okw::net_or_null();
     if (n == nullptr) { *err = 0; return false; }
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -62,9 +66,11 @@ bool overlapped_once(SOCKET s, bool send, WSABUF_& wsabuf, DWORD flags,
     if (!ok) {
         const int e = n->last_error();
         if (e == static_cast<int>(ERROR_IO_PENDING)) {
-            ok = GetOverlappedResult(reinterpret_cast<HANDLE>(s), &ov, moved, TRUE) != 0;
+            DWORD ge = 0;
+            bool over = false;
+            ok = okw::settle(reinterpret_cast<HANDLE>(s), &ov, ev, until, moved, &ge, &over);
+            if (expired != nullptr) *expired = over;
             if (!ok) {
-                const DWORD ge = GetLastError();
                 *err = ge == ERROR_MORE_DATA ? static_cast<int>(okw::WSAEMSGSIZE)
                                              : static_cast<int>(ge);
             }
@@ -164,6 +170,10 @@ kal_intptr kal_datagram_send_to(kal_datagram d, const void* buf, kal_uintptr len
 
 kal_intptr kal_datagram_recv_from(kal_datagram d, void* buf, kal_uintptr len,
                                   kal_endpoint* from) {
+    return okw_datagram_recv(d, buf, len, from, 0);
+}
+
+kal_intptr okw_datagram_recv(kal_datagram d, void* buf, kal_uintptr len, kal_endpoint* from, kal_u64 until) {
     const SOCKET s = socket_of(d);
     if (bad(s)) return -kal_err_invalid;
     if (len > kMaxOne) len = kMaxOne;
@@ -174,7 +184,9 @@ kal_intptr kal_datagram_recv_from(kal_datagram d, void* buf, kal_uintptr len,
     WSABUF_ wsabuf{ static_cast<DWORD>(len), static_cast<char*>(buf) };
     DWORD got = 0;
     int err = 0;
-    if (!overlapped_once(s, false, wsabuf, 0, &ss, &addrlen, &got, &err)) {
+    bool expired = false;
+    if (!overlapped_once(s, false, wsabuf, 0, &ss, &addrlen, &got, &err, until, &expired)) {
+        if (expired) return -kal_err_again;
         // THE ONE FAILURE THIS SYSTEM REPORTS THAT THE OTHER TWO DO NOT.
         //
         // A message longer than the buffer is truncated here AND reported as a

@@ -252,6 +252,15 @@ kal_intptr transferred(const op& o, long status, kal_uintptr bytes) {
     return -okw::translate_nt(status);
 }
 
+// A receive's wait, begun again: a read of no bytes, which takes nothing. False where the system refuses it.
+bool wait_again(op* o) {
+    o->ov = OVERLAPPED{};
+    DWORD moved = 0;
+    if (ReadFile(o->h, o->address, 0, &moved, &o->ov)) return true;
+    const DWORD e = GetLastError();
+    return e == ERROR_IO_PENDING || e == ERROR_MORE_DATA;
+}
+
 // AN OPERATION UPON A MESSAGE PIPE, DONE (above): with the status its packet carries, or at the
 // submission, where an accept found a connector there. What was cancelled took nothing: a message
 // stays for the next receive and a connector for the next accept, and their source may have been
@@ -263,7 +272,13 @@ void message_done(queue* q, op* o, long status) {
     if (status == kStatusCancelled || (o->cancelled && !o->sent)) {
         result = -kal_err_closed;
     } else if (o->kind == op_kind::recv && status == okw::status_buffer_overflow) {
-        const int e = kal_conn_recv(kal_conn{ o->word }, o->msg);
+        // Another context may have had the message by now, and this is a wait with a bound of its own: nothing is
+        // waited for here, and the operation waits on (openkal 0.27.9, clause 6.6).
+        int e = okw_conn_recv(kal_conn{ o->word }, o->msg, false);
+        if (e == kal_err_again && !o->released) {
+            if (wait_again(o)) return;
+            e = okw::translate_win32(GetLastError());
+        }
         result = e == kal_ok ? static_cast<kal_intptr>(o->msg->len) : -e;
         count = e == kal_ok ? o->msg->count : 0;
     } else if (status < 0) {
@@ -302,8 +317,11 @@ void arrived(queue* q, op* o) {
     if (o->kind == op_kind::accept && result >= 0) {
         auto* n = okw::net_or_null();
         const SOCKET listening = static_cast<SOCKET>(reinterpret_cast<kal_uintptr>(o->h));
+        unsigned long waits_then = 0;   // the listener does not wait (net.cpp); what it accepted does
+        DWORD told = 0;
         if (n && n->set_option(o->accepted, 0xffff /* SOL_SOCKET */, 0x700B /* SO_UPDATE_ACCEPT_CONTEXT */,
-                               reinterpret_cast<const char*>(&listening), sizeof listening) == 0) {
+                               reinterpret_cast<const char*>(&listening), sizeof listening) == 0
+            && n->ioctl(o->accepted, 0x8004667Eu /* FIONBIO */, &waits_then, sizeof waits_then, nullptr, 0, &told, nullptr, nullptr) == 0) {
             word = okw::pack_socket(o->accepted);
             if (word) o->accepted = INVALID_SOCKET;   // the caller's now
             result = word ? 0 : -kal_err_no_memory;

@@ -56,12 +56,16 @@ void okw_pipe_close(kal_stream s);
 // secret.cpp, datagram.cpp
 void okw_secret_close(kal_secret_store s);
 void okw_datagram_close(kal_datagram d);
+// kal_datagram_recv_from, given up at `until' (0: never), which answers -kal_err_again
+kal_intptr okw_datagram_recv(kal_datagram d, void* buf, kal_uintptr len, kal_endpoint* from, kal_u64 until);
 
 // net.cpp: the stream shape
 // The three that connect wait at most `ns' (0: as long as the system does), and answer kal_err_again after it.
 int okw_net_connect(const kal_endpoint* to, kal_u64 ns, kal_conn* out);
 int okw_net_listen(const kal_endpoint* local, kal_listener* out);
+// A listener does not wait; `_now' answers kal_err_again where no connector is there, the other waits for one.
 int okw_net_accept(kal_listener l, kal_conn* out);
+int okw_net_accept_now(kal_listener l, kal_conn* out);
 int okw_net_listen_at(kal_dir base, const char* name, kal_uintptr len, kal_listener* out);
 int okw_net_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out);
 kal_stream okw_net_stream(kal_conn c);
@@ -80,7 +84,7 @@ void okw_channel_held_by(void* end, okw_u32 process);
 bool okw_channel_goes_with(void* end, bool confined);
 int okw_channel_send(kal_conn c, const void* bytes, kal_uintptr len, const kal_handle* handles, kal_uintptr count);
 int okw_channel_receive(kal_conn c, void* bytes, kal_uintptr room, kal_uintptr* len,
-                        kal_handle* handles, kal_uintptr slots, kal_uintptr* count);
+                        kal_handle* handles, kal_uintptr slots, kal_uintptr* count, bool wait);
 void okw_channel_close(kal_conn c);
 void okw_channel_listener_close(kal_listener l);
 // For the queue (event.cpp), whose transfers the system completes: a message as its pipe takes it; the instance
@@ -102,6 +106,8 @@ int okw_channel_accept(kal_listener l, kal_conn* out);
 int okw_channel_connect_at(kal_dir base, const char* name, kal_uintptr len, kal_u64 ns, kal_conn* out);
 
 // conn.cpp: kal_conn_open within a bound
+// kal_conn_recv; where `wait' is false, kal_err_again for a message that is not there (a message shape's).
+int okw_conn_recv(kal_conn l, kal_message* m, bool wait);
 int okw_conn_open(kal_uintptr shape, const kal_place* at, kal_u64 ns, kal_conn* out);
 
 // handle.cpp: kal_close of a handle no queue can hold an operation upon, as one just received is; a queue

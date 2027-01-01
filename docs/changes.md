@@ -2,6 +2,20 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.15 mends (openkal 0.27.9, clause 6.6)
+
+**Of several contexts that wait for one thing, each with a bound returns by it.** `kal_timeout_read`, `_write`, `_accept` and
+`_recv_from` waited for a report and then made the ordinary call, which waits: a second reader that was told of the same byte
+slept past its bound, without one. A bounded transfer is now issued with an `OVERLAPPED` of its own and cancelled when its
+bound is over (`src/without_waiting.cpp`); what it had done by then is returned. The
+[design notes](design.md#contexts-that-wait-for-one-thing) say how for each kind of handle, and where a bound cannot be held.
+
+- **A bounded write to a pipe returns by its bound.** It was made at once and waited for as long as nobody read.
+- **A queue's wait keeps its own bound** where another context had the message that was reported.
+- **One context at a time takes a message of a connection**: of several that received upon one, a message could be read by the
+  size of the one before it.
+- A listener does not wait (`FIONBIO`); `kal_conn_accept` waits for the report.
+
 ## What 0.24.14 adds (openkal 0.27.8)
 
 - **A confined program** (`KAL_SPAWN_CONFINE`, `src/confine.cpp`): made in an AppContainer of its own, with its grants and their
