@@ -36,6 +36,10 @@ public:
     // (PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY).
     bool less_privileged();
 
+    // The window station and desktop the program is made on ("station\\desktop"), which `prepare' made for it; null
+    // where this system has no windows.
+    wchar_t* desktop();
+
     // What UpdateProcThreadAttribute takes for PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES.
     void* capabilities();
     unsigned long long capabilities_size();

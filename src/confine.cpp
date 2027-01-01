@@ -3,7 +3,8 @@
 // The system checks every object a program in a container opens twice: once for the user, and once for the container,
 // which has only what an access list names for its identifier or for a capability it holds. Each start is given an
 // identity nobody else has, and that identity is written into the lists of what the start is given, and taken out
-// again when the start's programs have ended. Nothing else is written: no list ever names every container.
+// again when the start's programs have ended. Nothing else is written: no list ever names every container of the
+// system's. What it shows is on a desktop of its own (below).
 //
 //   a grant           each file and directory beneath it, by name, one level at a time and through no link, so that a
 //                     link there leads the walk nowhere. A file that was moved in before the start kept the list of
@@ -311,6 +312,38 @@ int set_entries(HANDLE h, const sid& who, const entry_of_list* add, unsigned add
     return okw::ok(r) ? kal_ok : okw::translate_nt(r);
 }
 
+// An access control list of `n' entries of one type, written at `at'; its size.
+unsigned list_of(unsigned char* at, unsigned char type, const sid* who, const DWORD* mask, unsigned n) {
+    unsigned char* to = at + 8;
+    for (unsigned i = 0; i < n; ++i) {
+        to[0] = type;
+        to[1] = 0;
+        put16(to + 2, 8 + who[i].length());
+        put32(to + 4, mask[i]);
+        for (DWORD k = 0; k < who[i].length(); ++k) to[8 + k] = who[i].b[k];
+        to += 8 + who[i].length();
+    }
+    const unsigned size = static_cast<unsigned>(to - at);
+    at[0] = 2; at[1] = 0;
+    put16(at + 2, size);
+    put16(at + 4, n);
+    put16(at + 6, 0);
+    return size;
+}
+// A security descriptor, self-relative, that admits these and no others, with the lowest label a program in a
+// container writes beneath: one without it is of medium integrity, which such a program does not write.
+void low_descriptor(unsigned char* sd, const sid* who, const DWORD* mask, unsigned n) {
+    for (int i = 0; i < 20; ++i) sd[i] = 0;
+    sd[0] = 1;
+    put16(sd + 2, kSelfRelative | kDaclPresent | kSaclPresent);
+    const sid label = low_integrity_label();
+    const DWORD no_write_up = 1;
+    const unsigned sacl = list_of(sd + 20, 0x11 /* SYSTEM_MANDATORY_LABEL_ACE_TYPE */, &label, &no_write_up, 1);
+    list_of(sd + 20 + sacl, 0, who, mask, n);
+    put32(sd + 12, 20);
+    put32(sd + 16, 20 + sacl);
+}
+
 // --- objects -----------------------------------------------------------------
 constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 constexpr DWORD kOpenReparsePoint = 0x00200000u, kSynchronize = 0x00100000u, kTraverse = 0x20u;
@@ -515,6 +548,8 @@ struct start {
     sid     capability[3];
     capability_record capability_list[3];
     security_capabilities sc;
+    HANDLE  station, desktop;    // its window station and desktop, held while its unit has a program
+    wchar_t place[128];          // "<station>\\<desktop>", as a start names it
 };
 
 }  // namespace okw::confine
@@ -814,6 +849,113 @@ bool folder_left(const wchar_t* name) {
     return true;
 }
 
+// --- its desktop -------------------------------------------------------------
+//
+// WHAT IT SHOWS IS APART FROM THE PERSON'S (0.24.15). A container does not refuse a window: a confined program put its
+// windows on the person's desktop and found theirs there by a title. So each start is given a desktop of its own, in a
+// window station that is not the one a person is at. Its windows and their titles, the messages between them, its
+// hooks, its global atoms and its clipboard are there, and so are those of every program it starts.
+//
+// THE STATION is the one this system names after the logon session, which any program may make and only an
+// administrator may name otherwise. There is one per logon session, shared by every confined start of it; its list
+// names the capability that every container of this implementation holds, with what this system gives a container on a
+// person's station. THE DESKTOP is the start's alone: it bears the start's name, and its list names the start's
+// identifier, so that no other container opens it. Each goes with its last handle and its last program, so nothing is
+// recorded.
+//
+// THE DESKTOP IS MADE BY THE STATION'S HANDLE (`NtUserCreateDesktopEx'), not by `CreateDesktopW', which makes one in
+// the station of the calling process: that would have to be changed for the moment, for every context of this program.
+//
+// NOT A BOUNDARY AGAINST A PROGRAM THAT ASKS FOR THE PERSON'S. The system's own list of a person's station and desktop
+// admits every container, and a program that names `WinSta0\Default' for one it starts has it started there, where
+// its container and its unit's limits hold it as before. An entry that denies this implementation's containers that
+// list does not change it (measured, Windows Server 2025), and taking the system's entry out would take the desktop
+// from every program of the person's that runs in a container.
+constexpr DWORD kStationOfAContainer = 0x00020327u;   // what this system gives a container on `WinSta0'
+constexpr DWORD kStationAll          = 0x000F037Fu;
+constexpr DWORD kDesktopOfItsOwn     = 0x000201FFu;   // every right of a desktop's, and to read its list
+constexpr DWORD kDesktopAll          = 0x000F01FFu;
+
+struct window_calls {
+    HANDLE (OKW_API* create_station)(LPCWSTR, DWORD, DWORD, SECURITY_ATTRIBUTES*);
+    BOOL (OKW_API* close_station)(HANDLE);
+    BOOL (OKW_API* object_information)(HANDLE, int, void*, DWORD, DWORD*);
+    BOOL (OKW_API* close_desktop)(HANDLE);
+    HANDLE (OKW_API* create_desktop)(okw::object_attributes*, okw::unicode_string*, void*, DWORD, DWORD, DWORD);
+    bool complete() const { return create_station && close_station && object_information && close_desktop && create_desktop; }
+};
+const window_calls& windows() {
+    static window_calls c;
+    static volatile long long found = 0;
+    if (okw::atomic::load(&found) == 0) {
+        static const wchar_t user[] = L"user32.dll";
+        from_system(c.create_station, user, "CreateWindowStationW");
+        from_system(c.close_station, user, "CloseWindowStation");
+        from_system(c.object_information, user, "GetUserObjectInformationW");
+        from_system(c.close_desktop, user, "CloseDesktop");
+        from_system(c.create_desktop, L"win32u.dll", "NtUserCreateDesktopEx");
+        okw::atomic::store(&found, 1);
+    }
+    return c;
+}
+
+void leave_desktop(start& s) {
+    if (s.desktop) windows().close_desktop(s.desktop);
+    if (s.station) windows().close_station(s.station);
+    s.desktop = s.station = nullptr;
+}
+
+// With `one_at_a_time' held: the station's list is read and written. A system that has no windows has nothing to be
+// apart from, and the start goes on without; one that has them and makes no desktop refuses the start.
+int give_a_desktop(start& s) {
+    const window_calls& w = windows();
+    if (!w.create_station && !w.create_desktop) return kal_ok;
+    if (!w.complete()) return kal_err_not_supported;
+
+    sid user{};
+    if (!token_of(GetCurrentProcess()).identifier(kTokenUser, user)) return kal_err_not_supported;
+
+    alignas(8) unsigned char sd[512];
+    const sid station_who[] = { user, system_account(), rendezvous_capability() };
+    const DWORD station_may[] = { kStationAll, kStationAll, kStationOfAContainer };
+    low_descriptor(sd, station_who, station_may, 3);
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    // No name: the station of this logon session, opened where it is there already.
+    s.station = w.create_station(nullptr, 0, 0x0002u /* WINSTA_READATTRIBUTES */ | 0x0008u /* WINSTA_CREATEDESKTOP */
+                                                  | READ_CONTROL_ | WRITE_DAC_, &sa);
+    if (!s.station) return kal_err_not_supported;
+    // One that was there (a service's own, or another program's making) may not name the capability yet.
+    const entry_of_list of_the_station[] = { { kStationOfAContainer, 0 } };
+    if (const int rc = set_entries(s.station, rendezvous_capability(), of_the_station, 1, false); rc != kal_ok) return rc;
+
+    wchar_t station[64];
+    DWORD needed = 0;
+    if (!w.object_information(s.station, 2 /* UOI_NAME */, station, sizeof station, &needed)) return kal_err_not_supported;
+
+    const sid desktop_who[] = { user, system_account(), s.who };
+    const DWORD desktop_may[] = { kDesktopAll, kDesktopAll, kDesktopOfItsOwn };
+    low_descriptor(sd, desktop_who, desktop_may, 3);
+    const okw_uptr name_length = wide_length(s.name);
+    okw::unicode_string name{ static_cast<unsigned short>(name_length * 2), static_cast<unsigned short>(name_length * 2), s.name };
+    okw::object_attributes attributes{};
+    attributes.length = sizeof attributes;
+    attributes.root_directory = s.station;
+    attributes.object_name = &name;
+    attributes.attributes = 0x40u;   // OBJ_CASE_INSENSITIVE
+    attributes.security_descriptor = sd;
+    s.desktop = w.create_desktop(&attributes, nullptr, nullptr, 0, 0x0001u /* DESKTOP_READOBJECTS */, 0);
+    if (!s.desktop) return kal_err_not_supported;
+
+    okw_uptr at = 0;
+    for (const wchar_t* p = station; *p && at < 63; ++p) s.place[at++] = *p;
+    s.place[at++] = L'\\';
+    for (const wchar_t* p = s.name; *p && at < 127; ++p) s.place[at++] = *p;
+    s.place[at] = 0;
+    return kal_ok;
+}
+
 // Everything a start was given, taken back, and the start with it.
 void release_entries(start& s) {
     for (okw_u32 i = 0; i < s.count; ++i) {
@@ -834,6 +976,7 @@ void take_back(start& s) {
     bool left = false;
     if (s.profiled) left = calls().delete_profile(s.name) < 0 || folder_left(s.name);
     release_entries(s);
+    leave_desktop(s);
     if (s.recorded && !(left && write_record(s, false))) erase_record(s.name);
     if (s.job) CloseHandle(s.job);
     if (s.program) CloseHandle(s.program);
@@ -1055,6 +1198,7 @@ void* held::capabilities() { return &s_->sc; }
 unsigned long long held::capabilities_size() { return sizeof(security_capabilities); }
 
 bool held::less_privileged() { return s_ != nullptr && s_->less; }
+wchar_t* held::desktop() { return s_ != nullptr && s_->desktop ? s_->place : nullptr; }
 
 int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants, kal_uintptr count, network net) {
     if (!available() || !every_volume_records_lists()) return kal_err_not_supported;
@@ -1168,7 +1312,7 @@ int held::prepare(const wchar_t* image, kal_dir work, const kal_preopen* grants,
                 hold_in_place(s.who, part.path, part.len, whole.len);
         }
     }
-    return kal_ok;
+    return give_a_desktop(s);
 }
 
 int held::enter(HANDLE process) {
@@ -1345,35 +1489,10 @@ rendezvous_security::rendezvous_security() {
         { user, 0x001F01FFu }, { system_account(), 0x001F01FFu }, { administrators(), 0x001F01FFu },
         { everyone(), 0x00120089u }, { rendezvous_capability(), kReachesAListener },
     };
-    for (int i = 0; i < 20; ++i) sd_[i] = 0;
-    sd_[0] = 1;
-    put16(sd_ + 2, kSelfRelative | kDaclPresent | kSaclPresent);
-    const auto list = [](unsigned char* at, unsigned char type, const sid* who, const DWORD* mask, unsigned n) {
-        unsigned char* to = at + 8;
-        for (unsigned i = 0; i < n; ++i) {
-            to[0] = type;
-            to[1] = 0;
-            put16(to + 2, 8 + who[i].length());
-            put32(to + 4, mask[i]);
-            for (DWORD k = 0; k < who[i].length(); ++k) to[8 + k] = who[i].b[k];
-            to += 8 + who[i].length();
-        }
-        const unsigned size = static_cast<unsigned>(to - at);
-        at[0] = 2; at[1] = 0;
-        put16(at + 2, size);
-        put16(at + 4, n);
-        put16(at + 6, 0);
-        return size;
-    };
     sid who[5];
     DWORD mask[5];
     for (int i = 0; i < 5; ++i) { who[i] = allowed[i].who; mask[i] = allowed[i].mask; }
-    const sid label = low_integrity_label();
-    const DWORD no_write_up = 1;
-    const unsigned sacl = list(sd_ + 20, 0x11 /* SYSTEM_MANDATORY_LABEL_ACE_TYPE */, &label, &no_write_up, 1);
-    list(sd_ + 20 + sacl, 0, who, mask, 5);
-    put32(sd_ + 12, 20);
-    put32(sd_ + 16, 20 + sacl);
+    low_descriptor(sd_, who, mask, 5);
     sa_.nLength = sizeof sa_;
     sa_.lpSecurityDescriptor = sd_;
     sa_.bInheritHandle = FALSE;

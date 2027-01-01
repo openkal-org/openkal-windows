@@ -1285,6 +1285,9 @@ int kal_process_spawn(const kal_spawn* how,
     STARTUPINFOEXW ex{};
     STARTUPINFOW& startup = ex.startup;
     startup.cb = sizeof(STARTUPINFOW);
+    // A CONFINED PROGRAM IS MADE ON A DESKTOP OF ITS OWN (confine.cpp), and what it starts is there with it. One that
+    // is not confined is on its starter's, which is this system's way.
+    if (confined) startup.lpDesktop = held.desktop();
     bool inherit = false;
     // A PROGRAM STARTED FROM WITHIN A CONTAINER WITHOUT GRANTS OF ITS OWN IS IN THAT CONTAINER, AND HAS WHAT ITS
     // STARTER HAS, AT THE SAME NAMES (0.24.14). The volumes it would otherwise be given are ones it cannot open:
