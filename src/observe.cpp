@@ -54,6 +54,19 @@ bool peek(okw_uptr at, void* out, okw_uptr n) {
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), out, n, &got) && got == n;
 }
 
+// A return address as it is in the program. On ARM64 a function may sign the one it keeps (pac-ret, as every image of
+// openkal's platform does), and the signature lies in the bits no address uses: nothing is found at what is read there.
+// The instruction that takes it off (`xpaclri') is a hint, which a processor without signatures passes over.
+okw_uptr unsigned_return(okw_uptr at) {
+#if defined(__aarch64__)
+    register okw_uptr lr __asm__("x30") = at;
+    __asm__ volatile("hint #7" : "+r"(lr));
+    return lr;
+#else
+    return at;
+#endif
+}
+
 // The return addresses of a chain of frame pointers.
 int walk(frame_regs r, okw_uptr* pcs, int max) {
     int n = 0;
@@ -64,7 +77,7 @@ int walk(frame_regs r, okw_uptr* pcs, int max) {
         okw_uptr pair[2];
         if (!peek(fp, pair, sizeof pair)) break;
         if (pair[1] == 0) break;
-        pcs[n++] = pair[1];
+        pcs[n++] = unsigned_return(pair[1]);
         if (pair[0] <= fp) break;      // a chain runs toward older frames
         fp = pair[0];
     }
