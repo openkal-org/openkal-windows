@@ -16,7 +16,17 @@ namespace {
     if (fault) *static_cast<volatile int*>(nullptr) = 1;
     else kal_abort("it cannot go on\n", 16);
 }
-const child kEnds{"ends", [](std::vector<std::string> a) { leads_there(a.at(0) == "fault"); return 0; }};
+// Its name is some hundreds of letters as it is written in the file.
+template <class... Any> [[gnu::noinline]] void leads_on(bool fault, const Any&... any) { leads_there(fault); static_cast<void>((any.size() + ... + 0)); }
+const child kEnds{"ends", [](std::vector<std::string> a) {
+    leads_on(a.at(0) == "fault", a, std::map<std::string, std::vector<std::string>>{}, std::set<std::pair<std::string, std::string>>{}, std::map<std::wstring, std::vector<std::u16string>>{});
+    return 0;
+}};
+bool each_line_is_one(const std::string& report) {
+    for (const auto line : report | std::views::split('\n'))
+        if (const std::string_view one{line}; !one.empty() && (!one.starts_with("openkal: ") || one.size() > 2400)) return false;
+    return report.ends_with('\n');
+}
 
 struct Ended { std::string said, kept; int files { 0 }, status { 0 }; };
 Ended ends(const std::string& how, const std::string& reports) {
@@ -83,10 +93,10 @@ UTest a_report_is_kept{"a_report_is_kept_beside", [] {
     const std::string reports = where.string();
     std::filesystem::create_directory(where);
     const auto fault = ends("fault", reports);
-    expect(fault.status != 0 && fault.files == 1 && fault.kept == fault.said && fault.kept.starts_with("openkal: fault: ") && fault.kept.contains("openkal:   #0 ")) << fault.kept << fault.said;
+    expect(fault.status != 0 && fault.files == 1 && fault.kept == fault.said && fault.kept.starts_with("openkal: fault: ") && fault.kept.contains("openkal:   #0 ") && each_line_is_one(fault.kept)) << fault.kept << fault.said;
     std::filesystem::remove_all(where), std::filesystem::create_directory(where);
     const auto abort = ends("abort", reports);
-    expect(abort.status != 0 && abort.files == 1 && abort.kept.starts_with("openkal: abort: it cannot go on\n")) << abort.kept;
+    expect(abort.status != 0 && abort.files == 1 && abort.kept.starts_with("openkal: abort: it cannot go on\n") && each_line_is_one(abort.kept)) << abort.kept;
 #if defined(__MINGW32__)
     // A linker of this ABI keeps the symbol table in the file, and its compiler is asked for frame pointers.
     expect(abort.kept.contains("openkal:   #0 ")) << abort.kept;

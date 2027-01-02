@@ -72,7 +72,7 @@ int walk(frame_regs r, okw_uptr* pcs, int max) {
 
 // --- writing without a C library ---------------------------------------------
 struct line {
-    char b[512]; okw_uptr n = 0;
+    char b[1800]; okw_uptr n = 0;    // the name of a file, and that of a function of as many arguments as there are
     line& s(const char* t) { while (*t && n + 1 < sizeof b) b[n++] = *t++; return *this; }
     line& s(const char* t, okw_uptr len) { for (okw_uptr i = 0; i < len && n + 1 < sizeof b; ++i) b[n++] = t[i]; return *this; }
     line& hex(okw_uptr v) {
@@ -90,6 +90,7 @@ struct line {
     }
     // To each of the two that there is.
     void out(HANDLE first, HANDLE second) {
+        if (n) b[n - 1] = '\n';    // also of one that was too long
         const HANDLE each[2] = { first, second };
         for (HANDLE h : each) {
             DWORD wrote = 0;
@@ -308,7 +309,7 @@ bool symbol_at(const where_t& w, okw_uptr addr, char* name, okw_uptr cap, okw_up
 // --- the fault report ---------------------------------------------------------------
 struct report_t {
     where_t w;
-    char    name[256];
+    char    name[1024];
     okw_uptr pcs[64];
 };
 report_t g_report;          // one fault is reported; it is not reentered
@@ -416,7 +417,7 @@ OKW_AT_START(install_fault_report);
 // A program that ends itself says nothing to its user beyond its message: what C says of
 // `abort'. Where a report is kept, where it came from is in it: the callers of this, by the
 // chain of frame pointers.
-void okw::report_abort(const char* msg, okw_uptr len) {
+void okw::report_abort(const char* msg, okw_uptr len, void* frame) {
     if (okw::lent() || okw::atomic::exchange(&g_reporting, 1) != 0) return;
     HANDLE beside = kept_beside();
     if (!beside || beside == INVALID_HANDLE_VALUE) return;
@@ -425,10 +426,13 @@ void okw::report_abort(const char* msg, okw_uptr len) {
     while (l.n && (l.b[l.n - 1] == '\n' || l.b[l.n - 1] == '\r')) --l.n;
     l.s("\n");
     l.out(beside, nullptr);
-    alignas(16) static unsigned char context[kContextSize];
-    RtlCaptureContext(context);
-    frame_regs here = from_context(context);
-    here.pc = 0;
+    frame_regs here{ 0, reinterpret_cast<okw_uptr>(frame), 0 };
+    if (!frame) {
+        alignas(16) static unsigned char context[kContextSize];
+        RtlCaptureContext(context);
+        here = from_context(context);
+        here.pc = 0;
+    }
     tell_frames(l, here, beside, nullptr);
     close_beside(beside);
 }
