@@ -2,6 +2,17 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.17 adds (openkal 0.27.13, entry 91)
+
+**Which instructions a program may use** (openkal 0.27.13, `kal_task_instructions`, `KAL_TASK_PROP_INSTRUCTIONS`), on 64-bit ARM: the value
+of an identification register, composed of what this system says of each part of the architecture (`IsProcessorFeaturePresent`).
+
+**What ended a program is kept for whoever started it** (`KAL_REPORTS`, a directory): the report of a fault, which its user reads on the
+error stream, is written there as well, in `<number of the program>.report`. A program that ends itself (`kal_abort`) tells its user its message and
+no more, as C has it of `abort`; there it is written with the frames it came by, so an exception nobody takes says where it was thrown. What
+memory the program held, and the most it did, follows the frames there. A
+directory that cannot be written to changes nothing.
+
 ## What 0.24.16 adds (openkal 0.27.12, entry 90)
 
 **A function runs in another context** (`kal_task_interrupt`, `KAL_TASK_PROP_INTERRUPT`), from Windows 11 and Windows Server 2022 on: a special

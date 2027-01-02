@@ -205,7 +205,11 @@ kal_uintptr okw_task_props(void) { return
     KAL_TASK_PROP_PREEMPTIVE | KAL_TASK_PROP_PARALLEL
   | KAL_TASK_PROP_WAIT_TIMEOUT | KAL_TASK_PROP_THREAD_LOCAL
   | KAL_TASK_PROP_PRIORITY
-  | (okw::interrupts() ? KAL_TASK_PROP_INTERRUPT : 0u); }
+  | (okw::interrupts() ? KAL_TASK_PROP_INTERRUPT : 0u)
+#if defined(_M_ARM64) || defined(__aarch64__)   // instructions.cpp; the other processor answers a program itself
+  | KAL_TASK_PROP_INSTRUCTIONS
+#endif
+  ; }
 
 // THE PHYSICAL CORES BENEATH THE PROCESSORS THIS PROGRAM MAY RUN ON. The system
 // lists each core with the processors of it (RelationProcessorCore); a core

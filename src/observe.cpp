@@ -21,6 +21,7 @@
 #include "lent.h"
 #include <openkal/debug.h>
 #include <openkal/exec.h>
+#include <openkal/process.h>
 #include <openkal/prof.h>
 #include <openkal/task.h>
 #include <openkal/time.h>
@@ -72,7 +73,7 @@ int walk(frame_regs r, okw_uptr* pcs, int max) {
 
 // --- writing without a C library ---------------------------------------------
 struct line {
-    char b[512]; okw_uptr n = 0;
+    char b[1800]; okw_uptr n = 0;    // the name of a file, and that of a function of as many arguments as there are
     line& s(const char* t) { while (*t && n + 1 < sizeof b) b[n++] = *t++; return *this; }
     line& s(const char* t, okw_uptr len) { for (okw_uptr i = 0; i < len && n + 1 < sizeof b; ++i) b[n++] = t[i]; return *this; }
     line& hex(okw_uptr v) {
@@ -88,11 +89,15 @@ struct line {
         while (k) { if (n + 1 < sizeof b) b[n++] = d[--k]; else --k; }
         return *this;
     }
-    void out() {
-        void* h = GetStdHandle(STD_ERROR_HANDLE);
-        DWORD wrote = 0;
-        for (okw_uptr at = 0; h && h != INVALID_HANDLE_VALUE && at < n; at += wrote)
-            if (!WriteFile(h, b + at, static_cast<DWORD>(n - at), &wrote, nullptr) || wrote == 0) break;
+    // To each of the two that there is.
+    void out(HANDLE first, HANDLE second) {
+        if (n) b[n - 1] = '\n';    // also of one that was too long
+        const HANDLE each[2] = { first, second };
+        for (HANDLE h : each) {
+            DWORD wrote = 0;
+            for (okw_uptr at = 0; h && h != INVALID_HANDLE_VALUE && at < n; at += wrote)
+                if (!WriteFile(h, b + at, static_cast<DWORD>(n - at), &wrote, nullptr) || wrote == 0) break;
+        }
         n = 0;
     }
 };
@@ -305,7 +310,7 @@ bool symbol_at(const where_t& w, okw_uptr addr, char* name, okw_uptr cap, okw_up
 // --- the fault report ---------------------------------------------------------------
 struct report_t {
     where_t w;
-    char    name[256];
+    char    name[1024];
     okw_uptr pcs[64];
 };
 report_t g_report;          // one fault is reported; it is not reentered
@@ -335,22 +340,58 @@ const char* fault_name(DWORD code) {
     }
 }
 
+// WHERE A REPORT IS KEPT BESIDE (0.24.17). Whoever starts a program may name a directory in
+// `KAL_REPORTS': the report is written there as well, in a file of its own, named by the
+// program's number. What a program wrote to its error stream is its user's, and whoever
+// keeps account of programs reads nothing of it; this is for them. A directory that cannot be
+// written to is passed over: the program ends as it would have.
+HANDLE kept_beside() {
+    constexpr DWORD room = sizeof g_report.w.path / sizeof g_report.w.path[0];
+    wchar_t* path = g_report.w.path;
+    DWORD n = GetEnvironmentVariableW(L"KAL_REPORTS", path, room - 24);
+    if (n == 0 || n >= room - 24) return nullptr;
+    line name;
+    name.s("\\").dec(GetCurrentProcessId()).s(".report");
+    for (okw_uptr k = 0; k < name.n; ++k) path[n++] = static_cast<wchar_t>(name.b[k]);
+    path[n] = 0;
+    return CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+void close_beside(HANDLE beside) { if (beside && beside != INVALID_HANDLE_VALUE) CloseHandle(beside); }
+
+// What the program held as it ended, which nobody can ask for afterwards: of the one that keeps account alone.
+void tell_memory(line& l, HANDLE beside) {
+    kal_process self{};
+    kal_program_info of{};
+    of.self_size = sizeof of;
+    if (!beside || kal_process_self(&self) != kal_ok || kal_process_info(self, KAL_PINFO_MEMORY, &of) != kal_ok || !(of.present & KAL_PINFO_MEMORY)) return;
+    l.s("openkal: memory: ").dec(static_cast<okw_uptr>(of.memory_bytes)).s(" bytes, at most ").dec(static_cast<okw_uptr>(of.memory_peak_bytes)).s("\n");
+    l.out(beside, nullptr);
+}
+
+void tell_frames(line& l, frame_regs from, HANDLE first, HANDLE second) {
+    const int n = walk(from, g_report.pcs, 64);
+    for (int i = 0; i < n; ++i) {
+        l.s("openkal:   #").dec(static_cast<okw_uptr>(i)).s(" ").hex(g_report.pcs[i]);
+        describe_frame(l, i == 0 && from.pc ? g_report.pcs[i] : g_report.pcs[i] - 1);   // all but where it stands are where a call returns to
+        l.s("\n");
+        l.out(first, second);
+    }
+}
+
 void report(const EXCEPTION_POINTERS_* e) {
     const EXCEPTION_RECORD_* r = e->ExceptionRecord;
+    HANDLE user = GetStdHandle(STD_ERROR_HANDLE), beside = kept_beside();
     line l;
     // An access names the address it reached in its second parameter.
     const okw_uptr addr = (r->ExceptionCode == 0xC0000005u || r->ExceptionCode == 0xC0000006u) && r->NumberParameters >= 2
                         ? static_cast<okw_uptr>(r->ExceptionInformation[1])
                         : reinterpret_cast<okw_uptr>(r->ExceptionAddress);
     l.s("openkal: fault: ").s(fault_name(r->ExceptionCode)).s(" at ").hex(addr).s("\n");
-    l.out();
-    const int n = walk(from_context(e->ContextRecord), g_report.pcs, 64);
-    for (int i = 0; i < n; ++i) {
-        l.s("openkal:   #").dec(static_cast<okw_uptr>(i)).s(" ").hex(g_report.pcs[i]);
-        describe_frame(l, i == 0 ? g_report.pcs[i] : g_report.pcs[i] - 1);
-        l.s("\n");
-        l.out();
-    }
+    l.out(user, beside);
+    tell_frames(l, from_context(e->ContextRecord), user, beside);
+    tell_memory(l, beside);
+    close_beside(beside);
 }
 
 DWORD OKW_API report_elsewhere(LPVOID e) { report(static_cast<const EXCEPTION_POINTERS_*>(e)); return 0; }
@@ -384,6 +425,30 @@ OKW_START_FN(install_fault_report) {
 OKW_AT_START(install_fault_report);
 
 }  // namespace
+
+// A program that ends itself says nothing to its user beyond its message: what C says of
+// `abort'. Where a report is kept, where it came from is in it: the callers of this, by the
+// chain of frame pointers.
+void okw::report_abort(const char* msg, okw_uptr len, void* frame) {
+    if (okw::lent() || okw::atomic::exchange(&g_reporting, 1) != 0) return;
+    HANDLE beside = kept_beside();
+    if (!beside || beside == INVALID_HANDLE_VALUE) return;
+    line l;
+    l.s("openkal: abort: ").s(msg ? msg : "", msg ? len : 0);
+    while (l.n && (l.b[l.n - 1] == '\n' || l.b[l.n - 1] == '\r')) --l.n;
+    l.s("\n");
+    l.out(beside, nullptr);
+    frame_regs here{ 0, reinterpret_cast<okw_uptr>(frame), 0 };
+    if (!frame) {
+        alignas(16) static unsigned char context[kContextSize];
+        RtlCaptureContext(context);
+        here = from_context(context);
+        here.pc = 0;
+    }
+    tell_frames(l, here, beside, nullptr);
+    tell_memory(l, beside);
+    close_beside(beside);
+}
 
 // WHAT IS KEPT BACK OF A STACK (0.24.9). The exception that says a stack is
 // exhausted is dispatched on that stack, where this system leaves a page unless

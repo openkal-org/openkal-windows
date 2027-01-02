@@ -44,6 +44,7 @@ GetCurrentThreadId
 GetCurrentThreadStackLimits
 GetDynamicTimeZoneInformation
 GetEnvironmentStringsW
+GetEnvironmentVariableW
 GetExitCodeProcess
 GetFileType
 GetFinalPathNameByHandleW
@@ -78,6 +79,7 @@ HeapFree
 InitializeProcThreadAttributeList
 IsDebuggerPresent
 IsProcessInJob
+IsProcessorFeaturePresent
 K32GetMappedFileNameW
 K32GetProcessMemoryInfo
 LoadLibraryExW
@@ -107,6 +109,7 @@ ReleaseMutex
 ReleaseSemaphore
 RemoveVectoredExceptionHandler
 ResumeThread
+RtlCaptureContext
 SetConsoleCtrlHandler
 SetConsoleMode
 SetFilePointerEx

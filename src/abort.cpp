@@ -1,5 +1,6 @@
 #include "win.h"
 #include "rights.h"
+#include "lent.h"
 #include <openkal/abort.h>
 
 extern "C" {
@@ -18,6 +19,11 @@ extern "C" {
             }
         }
     }
+#if defined(_MSC_VER) && !defined(__clang__)
+    okw::report_abort(msg, len, nullptr);
+#else
+    okw::report_abort(msg, len, __builtin_frame_address(0));
+#endif
     // The environment's own means of stopping a program whose state has been
     // declared impossible. It is distinguishable from an ordinary status, which
     // is what the specification requires of it, and it runs nothing on the way
