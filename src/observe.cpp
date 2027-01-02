@@ -41,13 +41,16 @@ constexpr DWORD kContextWanted = 0x00100003u;   // CONTEXT_AMD64 | CONTROL | INT
 
 struct frame_regs { okw_uptr pc, fp, sp; };
 
-frame_regs from_context(const void* ctx) {
+okw_uptr at_context(const void* ctx, okw_uptr at) {
     const auto* b = static_cast<const unsigned char*>(ctx);
-    frame_regs r{};
-    auto word = [&](okw_uptr at) { okw_uptr v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | b[at + i]; return v; };
-    r.pc = word(kPcAt); r.fp = word(kFpAt); r.sp = word(kSpAt);
-    return r;
+    okw_uptr v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | b[at + i];
+    return v;
 }
+void into_context(void* ctx, okw_uptr at, okw_uptr v) {
+    for (int i = 0; i < 8; ++i, v >>= 8) static_cast<unsigned char*>(ctx)[at + i] = static_cast<unsigned char>(v);
+}
+frame_regs from_context(const void* ctx) { return { at_context(ctx, kPcAt), at_context(ctx, kFpAt), at_context(ctx, kSpAt) }; }
 
 bool peek(okw_uptr at, void* out, okw_uptr n) {
     unsigned long long got = 0;
@@ -409,22 +412,65 @@ void report(const EXCEPTION_POINTERS_* e) {
 
 DWORD OKW_API report_elsewhere(LPVOID e) { report(static_cast<const EXCEPTION_POINTERS_*>(e)); return 0; }
 
+void tells(EXCEPTION_POINTERS_* e) {
+    if (okw::atomic::exchange(&g_reporting, 1) != 0) return;
+    if (e->ExceptionRecord->ExceptionCode != 0xC00000FDu) return report(e);
+    // An exhausted stack has no room for the report.
+    HANDLE t = CreateThread(nullptr, 256 * 1024, &report_elsewhere, e, 0, nullptr);
+    if (t) { WaitForSingleObject(t, 10000); CloseHandle(t); }
+}
+
 TOP_LEVEL_FILTER_ g_before = nullptr;
 
 long OKW_API ending(EXCEPTION_POINTERS_* e) {
     // A filter that was there first, and handles the fault, has the program go on.
     const long earlier = g_before ? g_before(e) : 0 /* EXCEPTION_CONTINUE_SEARCH */;
     if (earlier == -1 /* EXCEPTION_CONTINUE_EXECUTION */) return earlier;
-    if (fault_name(e->ExceptionRecord->ExceptionCode) && okw::atomic::exchange(&g_reporting, 1) == 0) {
-        if (e->ExceptionRecord->ExceptionCode == 0xC00000FDu) {
-            // An exhausted stack has no room for the report.
-            HANDLE t = CreateThread(nullptr, 256 * 1024, &report_elsewhere, e, 0, nullptr);
-            if (t) { WaitForSingleObject(t, 10000); CloseHandle(t); }
-        } else {
-            report(e);
-        }
-    }
+    if (fault_name(e->ExceptionRecord->ExceptionCode)) tells(e);
     return earlier;
+}
+
+// A FAULT WHOSE WAY IS LOST (0.24.19). This system asks who takes a fault frame by frame, by the tables of the modules it
+// loaded, and the filter above at the outermost of them. Code that a program put into memory itself has no table, as an
+// image a runner started: the way ends there, and with it the program, and the filter is never asked. So the way is gone at
+// the first look, and where it is lost the fault is nobody's: it is reported then, and ends the program as it would have.
+// Where somebody on the way may take it, it is left to them.
+bool is_lost(const void* context) {
+    alignas(16) unsigned char at[kContextSize];
+    for (okw_uptr i = 0; i < kContextSize; ++i) at[i] = static_cast<const unsigned char*>(context)[i];
+    static const unsigned char here = 0;
+    MEMORY_BASIC_INFORMATION_ own{};
+    VirtualQuery(&here, &own, sizeof own);
+    for (int k = 0; k < 256; ++k) {
+        const frame_regs r = from_context(at);
+        if (r.pc == 0) return false;
+        unsigned long long base = 0;
+        if (void* const entry = RtlLookupFunctionEntry(r.pc, &base, nullptr)) {
+            void* data = nullptr; unsigned long long frame = 0;
+            // What this program itself has on the way are its languages' own, which take what they threw.
+            if (RtlVirtualUnwind(1 /* UNW_FLAG_EHANDLER */, base, r.pc, entry, at, &data, &frame, nullptr) && base != reinterpret_cast<okw_uptr>(own.AllocationBase)) return false;
+            continue;
+        }
+        MEMORY_BASIC_INFORMATION_ m{};
+        constexpr DWORD kExecutes = 0xF0;    // PAGE_EXECUTE and the three with more
+        if (VirtualQuery(reinterpret_cast<void*>(r.pc), &m, sizeof m) != 0 && m.State == MEM_COMMIT && m.Type != MEM_IMAGE_ && (m.Protect & kExecutes)) return true;
+        // A function that keeps nothing, or a place where there is none: where it was called from is what the call left.
+        okw_uptr back = 0;
+#if defined(__aarch64__)
+        back = at_context(at, kFpAt + 8);
+        if (back == r.pc) return false;
+#else
+        if (!peek(r.sp, &back, sizeof back)) return false;
+        into_context(at, kSpAt, r.sp + sizeof back);
+#endif
+        into_context(at, kPcAt, back);
+    }
+    return false;
+}
+
+long OKW_API first_look(EXCEPTION_POINTERS_* e) {
+    if (fault_name(e->ExceptionRecord->ExceptionCode) && is_lost(e->ContextRecord)) tells(e);
+    return 0 /* EXCEPTION_CONTINUE_SEARCH */;
 }
 
 // INSTALLED AT INCEPTION, for every program of this implementation. Another's
@@ -433,6 +479,7 @@ long OKW_API ending(EXCEPTION_POINTERS_* e) {
 OKW_START_FN(install_fault_report) {
     if (okw::lent()) return;
     g_before = SetUnhandledExceptionFilter(&ending);
+    AddVectoredExceptionHandler(0, &first_look);    // after every other
     okw::keep_stack_for_a_report();
 }
 OKW_AT_START(install_fault_report);

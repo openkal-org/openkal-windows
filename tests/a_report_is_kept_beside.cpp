@@ -10,7 +10,50 @@ import mcpplibs.mtest;
 
 using namespace mcpplibs::mtest;
 
+extern "C" __declspec(dllimport) void* VirtualAlloc(void*, unsigned long long, unsigned long, unsigned long);
+
 namespace {
+
+// A place within a function whose frame is larger than what these programs have of their stack.
+[[gnu::noinline]] void* caller() { return __builtin_return_address(0); }
+[[gnu::noinline]] void* in_a_large_frame(bool never) {
+    void* const here = caller();
+    volatile char room[64 << 10];
+    if (never) for (std::size_t i = 0; i < sizeof room; ++i) room[i] = 1;
+    return here;
+}
+// Code that this system has no table of, as that of an image a runner put into memory: it keeps a frame pointer, and reads what lies at 0. What its
+// stack has is taken for where it was called from, value after value; `misleads` leaves one there that leads out of the stack.
+[[gnu::noinline]] int of_no_module(bool misleads) {
+#if defined(__aarch64__)
+    std::array<std::uint32_t, 6> code{0xa9bf7bfd, 0x910003fd, 0xd2800000, 0xb9400000, 0xa8c17bfd, 0xd65f03c0};
+    std::ignore = misleads;
+#else
+    std::array<std::uint8_t, 31> code{0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x20, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x89, 0x04, 0x24, 0x31, 0xc0, 0x8b, 0x00, 0xc9, 0xc3, 0xcc, 0xcc, 0xcc};
+    void* const other = misleads ? in_a_large_frame(false) : nullptr;
+    std::memcpy(&code[10], &other, 8);
+#endif
+    void* const at = VirtualAlloc(nullptr, 4096, 0x3000, 0x40);
+    std::memcpy(at, code.data(), sizeof code);
+    __builtin___clear_cache(static_cast<char*>(at), static_cast<char*>(at) + sizeof code);
+    return reinterpret_cast<int (*)()>(at)();
+}
+// … and a function of this program's that it calls, which fails.
+[[gnu::noinline]] void fails() { *static_cast<volatile int*>(nullptr) = 1; }
+[[gnu::noinline]] int by_no_module() {
+    const auto of = reinterpret_cast<std::uintptr_t>(&fails);
+#if defined(__aarch64__)
+    std::array<std::uint32_t, 8> code{0xa9bf7bfd, 0x910003fd, 0x58000090, 0xd63f0200, 0xa8c17bfd, 0xd65f03c0, 0, 0};    // ldr x16, [pc, 16]; blr x16
+    std::memcpy(&code[6], &of, 8);
+#else
+    std::array<std::uint8_t, 23> code{0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x20, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0, 0xc9, 0xc3, 0xcc};
+    std::memcpy(&code[10], &of, 8);
+#endif
+    void* const at = VirtualAlloc(nullptr, 4096, 0x3000, 0x40);
+    std::memcpy(at, code.data(), sizeof code);
+    __builtin___clear_cache(static_cast<char*>(at), static_cast<char*>(at) + sizeof code);
+    return reinterpret_cast<int (*)()>(at)();
+}
 
 // What it returns to is kept signed where a processor can, as in an image of openkal's platform.
 #if defined(__aarch64__)
@@ -23,6 +66,8 @@ namespace {
 // Its name is some hundreds of letters as it is written in the file.
 template <class... Any> [[gnu::noinline]] void leads_on(bool fault, const Any&... any) { leads_there(fault); [[maybe_unused]] volatile std::size_t after = (any.size() + ... + 0); }
 const child kEnds{"ends", [](std::vector<std::string> a) {
+    if (a.at(0) == "code" || a.at(0) == "misled") return of_no_module(a.at(0) == "misled");
+    if (a.at(0) == "through") return by_no_module();
     leads_on(a.at(0) == "fault", a, std::map<std::string, std::vector<std::string>>{}, std::set<std::pair<std::string, std::string>>{}, std::map<std::wstring, std::vector<std::u16string>>{});
     return 0;
 }};
@@ -115,6 +160,13 @@ UTest a_report_is_kept{"a_report_is_kept_beside", [] {
 #endif
     expect(abort.said == "it cannot go on\n") << "its user reads what it says, and no more" << abort.said;
     std::filesystem::remove_all(where);
+    // The system finds no way through such code to whoever takes a fault, and ends the program where it stands: it is told all the same.
+    for (const char* const how : {"code", "misled", "through"}) {
+        std::filesystem::create_directory(where);
+        const auto lost = ends(how, reports);
+        expect(lost.status != 0 && lost.files == 1 && lost.said.starts_with("openkal: fault: ") && lost.kept.starts_with(lost.said) && lost.kept.contains("openkal:   #0 ") && each_line_is_one(lost.kept)) << how << lost.status << lost.files << lost.kept << lost.said;
+        std::filesystem::remove_all(where);
+    }
     // Nobody asked for it, or it cannot be kept: nothing else changes.
     expect(ends("abort", "").said == "it cannot go on\n" && ends("abort", "Z:\\nowhere at all").said == "it cannot go on\n");
 }};
