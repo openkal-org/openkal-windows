@@ -59,3 +59,8 @@ extern "C" int kal_fs_flush_dir(struct kal_dir);
 #define KAL_TASK_PROP_INTERRUPT ((kal_uintptr)1u << 5)
 extern "C" int kal_task_interrupt(kal_uintptr task, void (*fn)(void*), void* arg);
 #endif
+
+#if !defined(KAL_TASK_PROP_INSTRUCTIONS)   // 0.27.13
+#define KAL_TASK_PROP_INSTRUCTIONS ((kal_uintptr)1u << 6)
+extern "C" int kal_task_instructions(kal_uintptr word, kal_u64* out);
+#endif

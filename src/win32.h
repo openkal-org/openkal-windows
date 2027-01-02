@@ -203,6 +203,7 @@ enum : DWORD {
     CREATE_NO_WINDOW           = 0x08000000u,
     OPEN_EXISTING     = 3,
     CREATE_NEW        = 1,
+    OPEN_ALWAYS       = 4,
     // A file with no name (openkal 0.27, KAL_OPEN_ANONYMOUS): a temporary file
     // removed when its last handle closes.
     FILE_ATTRIBUTE_TEMPORARY   = 0x100,
@@ -404,6 +405,7 @@ OKW_IMPORT HLOCAL OKW_API LocalFree(HLOCAL);
 
 OKW_IMPORT LPWSTR OKW_API GetCommandLineW(void);
 OKW_IMPORT LPWSTR OKW_API GetEnvironmentStringsW(void);
+OKW_IMPORT DWORD  OKW_API GetEnvironmentVariableW(LPCWSTR, LPWSTR, DWORD);
 OKW_IMPORT BOOL   OKW_API FreeEnvironmentStringsW(LPWSTR);
 
 OKW_IMPORT BOOL   OKW_API CreateProcessW(LPCWSTR, LPWSTR, SECURITY_ATTRIBUTES*,
@@ -548,6 +550,8 @@ OKW_IMPORT HANDLE OKW_API GetCurrentThread(void);
 OKW_IMPORT BOOL   OKW_API SetThreadPriority(HANDLE, int);
 OKW_IMPORT BOOL   OKW_API GetProcessAffinityMask(HANDLE, unsigned long long*, unsigned long long*);
 OKW_IMPORT BOOL   OKW_API GetLogicalProcessorInformationEx(int, void*, DWORD*);
+// Whether a program may use a part of the architecture, by its number (kal_task_instructions).
+OKW_IMPORT BOOL   OKW_API IsProcessorFeaturePresent(DWORD);
 OKW_IMPORT BOOL   OKW_API VirtualProtect(LPVOID, unsigned long long, DWORD, DWORD*);
 OKW_IMPORT BOOL   OKW_API VirtualFree(LPVOID, unsigned long long, DWORD);
 OKW_IMPORT BOOL   OKW_API FlushInstructionCache(HANDLE, LPCVOID, unsigned long long);
@@ -573,6 +577,8 @@ OKW_IMPORT DWORD  OKW_API GetModuleFileNameW(HANDLE, LPWSTR, DWORD);
 OKW_IMPORT HANDLE OKW_API OpenProcess(DWORD, BOOL, DWORD);
 OKW_IMPORT DWORD  OKW_API GetProcessId(HANDLE);
 OKW_IMPORT DWORD  OKW_API GetCurrentProcessId(void);
+// The registers of the calling context (a CONTEXT), for where a program that ends itself was (observe.cpp).
+OKW_IMPORT void   OKW_API RtlCaptureContext(void*);
 OKW_IMPORT BOOL   OKW_API ProcessIdToSessionId(DWORD, DWORD*);
 OKW_IMPORT BOOL   OKW_API GetProcessTimes(HANDLE, FILETIME*, FILETIME*, FILETIME*, FILETIME*);
 OKW_IMPORT void   OKW_API ExitProcess(UINT);

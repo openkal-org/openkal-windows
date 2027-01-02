@@ -17,6 +17,9 @@ namespace okw {
 // what the name is where the program says nothing is then in every program that asks.
 bool lent();
 
+// Where a program that ends itself was, for whoever keeps its reports (observe.cpp).
+void report_abort(const char* msg, okw_uptr len);
+
 // THE DIRECTORIES OF ANOTHER'S PROCESS ARE NAMED AND NOT HELD: the one the program works in,
 // the volumes, the root of the network's names and `/etc'. A handle kept of one would go on
 // naming the directory the program has left, keep that from being removed and a volume from
