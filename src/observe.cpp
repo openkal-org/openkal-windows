@@ -361,7 +361,7 @@ void tell_frames(line& l, frame_regs from, HANDLE first, HANDLE second) {
     const int n = walk(from, g_report.pcs, 64);
     for (int i = 0; i < n; ++i) {
         l.s("openkal:   #").dec(static_cast<okw_uptr>(i)).s(" ").hex(g_report.pcs[i]);
-        describe_frame(l, i == 0 ? g_report.pcs[i] : g_report.pcs[i] - 1);
+        describe_frame(l, i == 0 && from.pc ? g_report.pcs[i] : g_report.pcs[i] - 1);   // all but where it stands are where a call returns to
         l.s("\n");
         l.out(first, second);
     }
