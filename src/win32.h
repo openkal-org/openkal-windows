@@ -763,6 +763,9 @@ OKW_IMPORT BOOL OKW_API SetThreadStackGuarantee(DWORD*);
 // the program continues; every other exception passes on.
 OKW_IMPORT LPVOID OKW_API AddVectoredExceptionHandler(ULONG, TOP_LEVEL_FILTER_);
 OKW_IMPORT ULONG  OKW_API RemoveVectoredExceptionHandler(LPVOID);
+// The table a loaded module has of a function, and a context as it is in the function's caller by it.
+OKW_IMPORT LPVOID OKW_API RtlLookupFunctionEntry(unsigned long long, unsigned long long*, LPVOID);
+OKW_IMPORT LPVOID OKW_API RtlVirtualUnwind(DWORD, unsigned long long, unsigned long long, LPVOID, LPVOID, LPVOID*, unsigned long long*, LPVOID);
 
 // SAMPLES: a context of this program's own that suspends each of the others
 // and reads where it stands.

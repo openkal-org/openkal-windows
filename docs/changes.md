@@ -2,6 +2,14 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.19 adds
+
+- **A fault is reported wherever it is.** This system asks who takes a fault frame by frame, by the tables of the modules it loaded.
+  Code that a program put into memory itself has none, as an image a runner started: each value on its stack was taken for a place it
+  was called from, and where one of them led out of the stack the program ended without a word and without a report beside it. The way
+  is gone once now before the system goes it, and a fault that nobody on it can take is reported then. What a handler on the way may
+  take is left to it, and how the program ends is as before.
+
 ## What 0.24.18 adds
 
 **Where a program was is known on ARM64 where return addresses are signed** (`pac-ret`, as in every image of openkal's platform). The
