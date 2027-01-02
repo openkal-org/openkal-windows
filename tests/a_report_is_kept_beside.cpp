@@ -22,6 +22,14 @@ const child kEnds{"ends", [](std::vector<std::string> a) {
     leads_on(a.at(0) == "fault", a, std::map<std::string, std::vector<std::string>>{}, std::set<std::pair<std::string, std::string>>{}, std::map<std::wstring, std::vector<std::u16string>>{});
     return 0;
 }};
+// Who called it is found by the chain of frame pointers, which an optimised program of this system's keeps only where it is asked to.
+[[maybe_unused]] bool came_by_it(const std::string& report) {
+#if defined(__OPTIMIZE__)
+    return report.contains("leads_");
+#else
+    return report.contains("leads_on");
+#endif
+}
 bool each_line_is_one(const std::string& report) {
     for (const auto line : report | std::views::split('\n'))
         if (const std::string_view one{line}; !one.empty() && (!one.starts_with("openkal: ") || one.size() > 2400)) return false;
