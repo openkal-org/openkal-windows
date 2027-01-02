@@ -12,6 +12,10 @@ using namespace mcpplibs::mtest;
 
 namespace {
 
+// What it returns to is kept signed where a processor can, as in an image of openkal's platform.
+#if defined(__aarch64__)
+[[gnu::target("branch-protection=pac-ret")]]
+#endif
 [[gnu::noinline]] void leads_there(bool fault) {
     if (fault) *static_cast<volatile int*>(nullptr) = 1;
     else kal_abort("it cannot go on\n", 16);

@@ -2,6 +2,12 @@
 
 Newest first, as the README kept them before it was shortened; the README states the current release.
 
+## What 0.24.18 adds
+
+**Where a program was is known on ARM64 where return addresses are signed** (`pac-ret`, as in every image of openkal's platform). The
+signature was left in the addresses of a report and of a sample, and no file or function was found at any of them but the first; it is taken
+off. Nothing is other than it was on x86-64.
+
 ## What 0.24.17 adds (openkal 0.27.13, entry 91)
 
 **Which instructions a program may use** (openkal 0.27.13, `kal_task_instructions`, `KAL_TASK_PROP_INSTRUCTIONS`), on 64-bit ARM: the value
