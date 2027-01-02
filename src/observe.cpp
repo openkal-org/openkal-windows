@@ -21,6 +21,7 @@
 #include "lent.h"
 #include <openkal/debug.h>
 #include <openkal/exec.h>
+#include <openkal/process.h>
 #include <openkal/prof.h>
 #include <openkal/task.h>
 #include <openkal/time.h>
@@ -358,6 +359,16 @@ HANDLE kept_beside() {
 
 void close_beside(HANDLE beside) { if (beside && beside != INVALID_HANDLE_VALUE) CloseHandle(beside); }
 
+// What the program held as it ended, which nobody can ask for afterwards: of the one that keeps account alone.
+void tell_memory(line& l, HANDLE beside) {
+    kal_process self{};
+    kal_program_info of{};
+    of.self_size = sizeof of;
+    if (!beside || kal_process_self(&self) != kal_ok || kal_process_info(self, KAL_PINFO_MEMORY, &of) != kal_ok || !(of.present & KAL_PINFO_MEMORY)) return;
+    l.s("openkal: memory: ").dec(static_cast<okw_uptr>(of.memory_bytes)).s(" bytes, at most ").dec(static_cast<okw_uptr>(of.memory_peak_bytes)).s("\n");
+    l.out(beside, nullptr);
+}
+
 void tell_frames(line& l, frame_regs from, HANDLE first, HANDLE second) {
     const int n = walk(from, g_report.pcs, 64);
     for (int i = 0; i < n; ++i) {
@@ -379,6 +390,7 @@ void report(const EXCEPTION_POINTERS_* e) {
     l.s("openkal: fault: ").s(fault_name(r->ExceptionCode)).s(" at ").hex(addr).s("\n");
     l.out(user, beside);
     tell_frames(l, from_context(e->ContextRecord), user, beside);
+    tell_memory(l, beside);
     close_beside(beside);
 }
 
@@ -434,6 +446,7 @@ void okw::report_abort(const char* msg, okw_uptr len, void* frame) {
         here.pc = 0;
     }
     tell_frames(l, here, beside, nullptr);
+    tell_memory(l, beside);
     close_beside(beside);
 }
 
